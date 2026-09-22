@@ -159,6 +159,19 @@
             <button type="button" id="delete-agent-btn" class="btn-secondary hidden">Apagar agente</button>
           </div>
         </form>
+
+        <div id="agent-rag-section" class="agent-rag-panel hidden">
+          <div class="rag-header">
+            <h3>Base de Conhecimento Exclusiva (RAG)</h3>
+            <span class="rag-subtitle">Manuais e referências técnicas anexadas a este agente</span>
+          </div>
+          <div class="rag-upload-box">
+            <input type="file" id="agent-doc-input" accept=".md,.txt,.pdf" style="display: none;" />
+            <button type="button" id="agent-doc-upload-btn" class="btn-secondary">📁 Enviar Documento (.md, .txt, .pdf)</button>
+            <span id="agent-doc-status" class="rag-status"></span>
+          </div>
+          <div id="agent-doc-list" class="agent-doc-list"></div>
+        </div>
       </div>
       <div id="view-agent-categories" class="view hidden">
         <h2>Categorias</h2>
@@ -203,6 +216,12 @@
           </label>
           <label>Modelo assistente (gerar personas)
             <select id="setting-assistant-model"></select>
+          </label>
+          <label>URL base de Embeddings
+            <input id="setting-embedding-base-url" placeholder="http://localhost:8080" />
+          </label>
+          <label>Modelo de Embeddings
+            <input id="setting-embedding-model" placeholder="ex.: nomic-embed-text ou text-embedding-3-small" />
           </label>
           <button type="submit" class="btn-primary">Salvar</button>
         </form>

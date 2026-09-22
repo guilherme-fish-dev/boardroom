@@ -588,6 +588,92 @@ button[type="submit"]:active:not(:disabled) { background: var(--accent-active); 
 
 #agent-form, #settings-form { max-width: 420px; }
 
+.agent-rag-panel {
+  margin-top: 24px;
+  padding-top: 20px;
+  border-top: 1px solid var(--border);
+  max-width: 480px;
+}
+.rag-header h3 {
+  font-size: 15px;
+  margin: 0 0 4px;
+  font-weight: 600;
+  color: var(--ink);
+}
+.rag-subtitle {
+  font-size: 12px;
+  color: var(--ink-faint);
+  display: block;
+  margin-bottom: 12px;
+}
+.rag-upload-box {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin-bottom: 16px;
+  flex-wrap: wrap;
+}
+.rag-status {
+  font-size: 12px;
+  color: var(--ink-muted);
+}
+.agent-doc-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.agent-doc-item {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  padding: 8px 12px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  font-size: 13px;
+}
+.agent-doc-info {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  overflow: hidden;
+}
+.agent-doc-name {
+  font-weight: 500;
+  color: var(--ink);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.agent-doc-meta {
+  font-size: 11px;
+  color: var(--ink-faint);
+}
+.agent-doc-badge {
+  background: var(--surface-hover);
+  border: 1px solid var(--border);
+  padding: 2px 6px;
+  border-radius: 10px;
+  font-size: 11px;
+  color: var(--ink-muted);
+  white-space: nowrap;
+}
+.btn-delete-doc {
+  background: transparent;
+  color: var(--ink-faint);
+  border: none;
+  cursor: pointer;
+  padding: 4px 8px;
+  font-size: 12px;
+  border-radius: var(--radius-sm);
+  flex-shrink: 0;
+}
+.btn-delete-doc:hover {
+  background: rgba(239, 68, 68, 0.15);
+  color: #ef4444;
+}
+
 @media (max-width: 760px) {
   #sidebar-toggle { display: block; }
   .mobile-only-toggle { display: inline-flex; align-items: center; justify-content: center; }

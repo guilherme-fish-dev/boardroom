@@ -987,6 +987,12 @@ function startEditingAgent(agent) {
   document.getElementById("agent-submit-btn").textContent = "Atualizar agente";
   document.getElementById("cancel-edit-agent-btn").classList.remove("hidden");
   document.getElementById("delete-agent-btn").classList.remove("hidden");
+
+  const ragSec = document.getElementById("agent-rag-section");
+  if (ragSec) {
+    ragSec.classList.remove("hidden");
+    loadAgentDocuments(agent.id);
+  }
 }
 
 function stopEditingAgent() {
@@ -997,6 +1003,70 @@ function stopEditingAgent() {
   document.getElementById("delete-agent-btn").classList.add("hidden");
   renderAgentCategoryCheckboxes([]);
   loadModels();
+
+  const ragSec = document.getElementById("agent-rag-section");
+  if (ragSec) {
+    ragSec.classList.add("hidden");
+    const docList = document.getElementById("agent-doc-list");
+    if (docList) docList.innerHTML = "";
+    const docStatus = document.getElementById("agent-doc-status");
+    if (docStatus) docStatus.textContent = "";
+  }
+}
+
+function formatFileSize(bytes) {
+  if (!bytes || bytes < 1024) return `${bytes || 0} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+}
+
+async function loadAgentDocuments(agentId) {
+  const listEl = document.getElementById("agent-doc-list");
+  if (!listEl) return;
+  listEl.innerHTML = '<span class="rag-status">Carregando documentos...</span>';
+  try {
+    const docs = await api(`/api/agents/${agentId}/documents`);
+    listEl.innerHTML = "";
+    if (docs.length === 0) {
+      listEl.innerHTML = '<div class="rag-status">Nenhum documento adicionado ainda.</div>';
+      return;
+    }
+    for (const doc of docs) {
+      const item = document.createElement("div");
+      item.className = "agent-doc-item";
+
+      const info = document.createElement("div");
+      info.className = "agent-doc-info";
+
+      const name = document.createElement("span");
+      name.className = "agent-doc-name";
+      name.textContent = doc.filename;
+      name.title = doc.filename;
+
+      const meta = document.createElement("span");
+      meta.className = "agent-doc-meta";
+      meta.textContent = `${formatFileSize(doc.file_size)} • ${doc.chunk_count} fragmentos`;
+
+      info.appendChild(name);
+      info.appendChild(meta);
+
+      const delBtn = document.createElement("button");
+      delBtn.type = "button";
+      delBtn.className = "btn-delete-doc";
+      delBtn.textContent = "🗑️ Excluir";
+      delBtn.onclick = async () => {
+        if (!confirm(`Excluir o documento "${doc.filename}" deste agente?`)) return;
+        await api(`/api/agents/${agentId}/documents/${doc.id}`, { method: "DELETE" });
+        await loadAgentDocuments(agentId);
+      };
+
+      item.appendChild(info);
+      item.appendChild(delBtn);
+      listEl.appendChild(item);
+    }
+  } catch (err) {
+    listEl.innerHTML = `<span class="field-error">Erro ao carregar documentos: ${err.message}</span>`;
+  }
 }
 
 async function populateModelSelect(selectEl, currentValue, { allowEmpty, emptyLabel, onError } = {}) {
@@ -1060,6 +1130,8 @@ async function loadSettings() {
   const settings = await api("/api/settings");
   document.getElementById("setting-base-url").value = settings.llama_swap_base_url;
   document.getElementById("setting-max-pending").value = settings.max_pending_per_group;
+  document.getElementById("setting-embedding-base-url").value = settings.embedding_base_url || "";
+  document.getElementById("setting-embedding-model").value = settings.embedding_model || "";
 
   // Sem onError: ao contrário do formulário de agente, falha ao buscar modelos
   // aqui não deve travar o botão "Salvar" de Configurações (o usuário pode estar
@@ -1343,9 +1415,52 @@ document.getElementById("settings-form").onsubmit = async (e) => {
       default_vision_model: document.getElementById("setting-vision-model").value,
       max_pending_per_group: document.getElementById("setting-max-pending").value,
       assistant_model: document.getElementById("setting-assistant-model").value,
+      embedding_base_url: document.getElementById("setting-embedding-base-url").value,
+      embedding_model: document.getElementById("setting-embedding-model").value,
     }),
   });
 };
+
+const docUploadBtn = document.getElementById("agent-doc-upload-btn");
+const docInput = document.getElementById("agent-doc-input");
+const docStatus = document.getElementById("agent-doc-status");
+
+if (docUploadBtn && docInput) {
+  docUploadBtn.onclick = () => {
+    docInput.value = "";
+    docInput.click();
+  };
+
+  docInput.onchange = async (e) => {
+    const file = e.target.files[0];
+    if (!file || !state.editingAgentId) return;
+
+    docStatus.textContent = "Processando fragmentos e embeddings...";
+    docStatus.style.color = "var(--ink-muted)";
+    docUploadBtn.disabled = true;
+
+    try {
+      const formData = new FormData();
+      formData.append("file", file);
+      await api(`/api/agents/${state.editingAgentId}/documents`, {
+        method: "POST",
+        body: formData,
+      });
+      docStatus.textContent = "Documento indexado com sucesso!";
+      docStatus.style.color = "var(--accent)";
+      setTimeout(() => {
+        docStatus.textContent = "";
+      }, 3000);
+      await loadAgentDocuments(state.editingAgentId);
+    } catch (err) {
+      docStatus.textContent = `Erro: ${err.message}`;
+      docStatus.style.color = "#ef4444";
+    } finally {
+      docUploadBtn.disabled = false;
+      docInput.value = "";
+    }
+  };
+}
 
 document.getElementById("image-input").addEventListener("change", (e) => {
   const file = e.target.files[0];
