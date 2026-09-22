@@ -9,10 +9,12 @@ import sqlite3
 import httpx
 
 from app.db import DEFAULT_SETTINGS, get_connection
+from app.embedding_client import get_embeddings
 from app.llm_client import chat_completion
 from app.mentions import extract_mentions
 from app.pdf_extract import extract_text
 from app.routers.messages import enqueue_mentions
+from app.vector_utils import rank_chunks
 from app.web_search import web_search
 
 logger = logging.getLogger(__name__)
@@ -184,6 +186,67 @@ def _identity_instructions(agent_name: str) -> str:
     )
 
 
+def _retrieve_rag_context(
+    conn: sqlite3.Connection,
+    agent_id: int,
+    agent_name: str,
+    conversation_id: int,
+) -> str:
+    chunks = conn.execute(
+        """
+        SELECT c.id, c.content, c.embedding, d.filename
+        FROM agent_document_chunks c
+        JOIN agent_documents d ON d.id = c.document_id
+        WHERE c.agent_id = ?
+        """,
+        (agent_id,),
+    ).fetchall()
+    if not chunks:
+        return ""
+
+    last_msg = conn.execute(
+        "SELECT content FROM messages WHERE conversation_id = ? AND hidden = 0 ORDER BY id DESC LIMIT 1",
+        (conversation_id,),
+    ).fetchone()
+    if not last_msg or not last_msg["content"].strip():
+        return ""
+
+    query_text = last_msg["content"].strip()
+    base_url = _get_setting(conn, "embedding_base_url") or _get_setting(conn, "llama_swap_base_url")
+    model = _get_setting(conn, "embedding_model") or "default"
+
+    try:
+        query_embeddings = get_embeddings([query_text], base_url=base_url, model=model)
+        if not query_embeddings:
+            return ""
+        query_vec = query_embeddings[0]
+    except Exception as exc:
+        logger.warning("Falha ao gerar embedding para consulta RAG do agente %s: %s", agent_name, exc)
+        return ""
+
+    chunk_dicts = [
+        {
+            "id": r["id"],
+            "content": r["content"],
+            "embedding": r["embedding"],
+            "filename": r["filename"],
+        }
+        for r in chunks
+    ]
+    ranked = rank_chunks(query_vec, chunk_dicts, threshold=0.35, top_k=3)
+    if not ranked:
+        return ""
+
+    lines = [
+        "\n\n### BASE DE CONHECIMENTO EXCLUSIVA DO AGENTE:",
+        "Você tem acesso aos seguintes trechos dos seus manuais e documentos técnicos de referência:",
+    ]
+    for item in ranked:
+        lines.append(f"\n[Fonte: {item['filename']}]\n{item['content']}")
+    lines.append("\nUtilize estas instruções e diretrizes técnicas para fundamentar sua resposta.")
+    return "\n".join(lines)
+
+
 def _build_history(
     conn: sqlite3.Connection,
     conversation_id: int,
@@ -212,9 +275,11 @@ def _build_history(
     other_members = _other_group_agents(conn, conversation_id, agent_id)
     other_names = [row["name"] for row in other_members]
     agent_names = {row["id"]: row["name"] for row in conn.execute("SELECT id, name FROM agents")}
+    rag_context = _retrieve_rag_context(conn, agent_id, agent_name, conversation_id)
     system_content = (
         agent_persona
         + _identity_instructions(agent_name)
+        + rag_context
         + WEB_SEARCH_INSTRUCTIONS
         + SKIP_INSTRUCTIONS
         + WAIT_USER_INSTRUCTIONS

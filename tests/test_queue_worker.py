@@ -1788,3 +1788,103 @@ def test_deleting_hidden_message_removes_it_from_agent_context(db, monkeypatch):
 
     contents = [m["content"] for m in calls[0]["messages"]]
     assert not any("conteudo sensivel que deve sumir" in c for c in contents)
+
+
+def test_agent_turn_injects_rag_context_when_chunks_match(db, monkeypatch):
+    from app.vector_utils import pack_vector
+
+    conn = get_connection()
+    agent_id = _create_agent(conn, name="prompt_expert")
+    group_id = _create_group(conn)
+    conversation_id = _create_conversation(conn, group_id)
+    _add_member(conn, group_id, agent_id)
+
+    # Insert document and chunk for prompt_expert
+    conn.execute(
+        "INSERT INTO agent_documents (agent_id, filename, file_type, file_size) VALUES (?, 'guia.md', 'md', 500)",
+        (agent_id,),
+    )
+    doc_id = conn.execute("SELECT id FROM agent_documents WHERE agent_id = ?", (agent_id,)).fetchone()["id"]
+    chunk_text_content = "DIRETRIZ DE OURO: Use tags XML para estruturar exemplos de few-shot."
+    conn.execute(
+        "INSERT INTO agent_document_chunks (document_id, agent_id, chunk_index, content, embedding, token_count) "
+        "VALUES (?, ?, 0, ?, ?, 20)",
+        (doc_id, agent_id, chunk_text_content, pack_vector([1.0, 0.0])),
+    )
+
+    conn.execute(
+        "INSERT INTO messages (conversation_id, sender_type, content) VALUES (?, 'user', '@prompt_expert como estruturo few-shot?')",
+        (conversation_id,),
+    )
+    conn.execute(
+        "INSERT INTO queue_jobs (conversation_id, agent_id, job_type, priority, payload) VALUES (?, ?, 'agent_turn', 10, '{}')",
+        (conversation_id, agent_id),
+    )
+    conn.commit()
+    conn.close()
+
+    monkeypatch.setattr(
+        "app.queue_worker.get_embeddings",
+        lambda texts, **kwargs: [[1.0, 0.0] for _ in texts],
+    )
+
+    calls = []
+    monkeypatch.setattr(
+        "app.queue_worker.chat_completion",
+        lambda **kwargs: calls.append(kwargs) or "Use tags XML conforme meu guia.",
+    )
+
+    process_next_job()
+
+    assert len(calls) == 1
+    system_messages = [m["content"] for m in calls[0]["messages"] if m["role"] == "system"]
+    assert any("BASE DE CONHECIMENTO EXCLUSIVA" in sm and chunk_text_content in sm for sm in system_messages)
+
+
+def test_agent_turn_proceeds_gracefully_when_embedding_fails(db, monkeypatch):
+    from app.vector_utils import pack_vector
+
+    conn = get_connection()
+    agent_id = _create_agent(conn, name="prompt_expert")
+    group_id = _create_group(conn)
+    conversation_id = _create_conversation(conn, group_id)
+    _add_member(conn, group_id, agent_id)
+
+    conn.execute(
+        "INSERT INTO agent_documents (agent_id, filename, file_type, file_size) VALUES (?, 'guia.md', 'md', 500)",
+        (agent_id,),
+    )
+    doc_id = conn.execute("SELECT id FROM agent_documents WHERE agent_id = ?", (agent_id,)).fetchone()["id"]
+    conn.execute(
+        "INSERT INTO agent_document_chunks (document_id, agent_id, chunk_index, content, embedding, token_count) "
+        "VALUES (?, ?, 0, 'conteudo', ?, 20)",
+        (doc_id, agent_id, pack_vector([1.0, 0.0])),
+    )
+
+    conn.execute(
+        "INSERT INTO messages (conversation_id, sender_type, content) VALUES (?, 'user', '@prompt_expert olá')",
+        (conversation_id,),
+    )
+    conn.execute(
+        "INSERT INTO queue_jobs (conversation_id, agent_id, job_type, priority, payload) VALUES (?, ?, 'agent_turn', 10, '{}')",
+        (conversation_id, agent_id),
+    )
+    conn.commit()
+    conn.close()
+
+    def mock_fail(*args, **kwargs):
+        raise RuntimeError("Embedding service offline")
+
+    monkeypatch.setattr("app.queue_worker.get_embeddings", mock_fail)
+
+    calls = []
+    monkeypatch.setattr(
+        "app.queue_worker.chat_completion",
+        lambda **kwargs: calls.append(kwargs) or "Olá!",
+    )
+
+    process_next_job()
+
+    assert len(calls) == 1
+    system_messages = [m["content"] for m in calls[0]["messages"] if m["role"] == "system"]
+    assert not any("BASE DE CONHECIMENTO EXCLUSIVA" in sm for sm in system_messages)
