@@ -80,6 +80,28 @@ CREATE TABLE IF NOT EXISTS conversation_agent_mention_settings (
     human_only_mention INTEGER NOT NULL DEFAULT 0,
     PRIMARY KEY (conversation_id, agent_id)
 );
+
+CREATE TABLE IF NOT EXISTS agent_documents (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    agent_id INTEGER NOT NULL REFERENCES agents(id) ON DELETE CASCADE,
+    filename TEXT NOT NULL,
+    file_type TEXT NOT NULL,
+    file_size INTEGER NOT NULL,
+    created_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+
+CREATE TABLE IF NOT EXISTS agent_document_chunks (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    document_id INTEGER NOT NULL REFERENCES agent_documents(id) ON DELETE CASCADE,
+    agent_id INTEGER NOT NULL REFERENCES agents(id) ON DELETE CASCADE,
+    chunk_index INTEGER NOT NULL,
+    content TEXT NOT NULL,
+    embedding BLOB NOT NULL,
+    token_count INTEGER NOT NULL DEFAULT 0
+);
+
+CREATE INDEX IF NOT EXISTS idx_chunks_agent ON agent_document_chunks(agent_id);
+CREATE INDEX IF NOT EXISTS idx_chunks_document ON agent_document_chunks(document_id);
 """
 
 DEFAULT_SETTINGS = {
@@ -88,6 +110,8 @@ DEFAULT_SETTINGS = {
     "max_pending_per_group": "20",
     "assistant_model": "",
     "max_history_messages": "40",
+    "embedding_base_url": "http://localhost:8080",
+    "embedding_model": "",
 }
 
 

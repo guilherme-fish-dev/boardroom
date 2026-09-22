@@ -589,3 +589,38 @@ def test_agent_category_members_cascade_on_agent_delete(db):
         conn.close()
     assert members == []
     assert len(categories) == 1  # apagar o agente não apaga a categoria
+
+
+def test_agent_documents_tables_and_settings(db):
+    conn = get_connection()
+    try:
+        # Verify default settings
+        assert get_setting(conn, "embedding_base_url") == "http://localhost:8080"
+        assert get_setting(conn, "embedding_model") == ""
+
+        # Verify agent_documents and agent_document_chunks tables exist
+        conn.execute("INSERT INTO agents (name, persona_prompt, model_name) VALUES ('TestAgent', 'Prompt', 'model')")
+        agent_id = conn.execute("SELECT id FROM agents WHERE name = 'TestAgent'").fetchone()["id"]
+
+        conn.execute(
+            "INSERT INTO agent_documents (agent_id, filename, file_type, file_size) VALUES (?, ?, ?, ?)",
+            (agent_id, "manual.md", "md", 1024),
+        )
+        doc_id = conn.execute("SELECT id FROM agent_documents WHERE agent_id = ?", (agent_id,)).fetchone()["id"]
+
+        conn.execute(
+            "INSERT INTO agent_document_chunks (document_id, agent_id, chunk_index, content, embedding, token_count) VALUES (?, ?, ?, ?, ?, ?)",
+            (doc_id, agent_id, 0, "Chunk content", b"fake_vec", 10),
+        )
+        chunk_row = conn.execute("SELECT chunk_index, content FROM agent_document_chunks WHERE document_id = ?", (doc_id,)).fetchone()
+        assert chunk_row["chunk_index"] == 0
+        assert chunk_row["content"] == "Chunk content"
+
+        # Verify cascade delete on agent delete
+        conn.execute("DELETE FROM agents WHERE id = ?", (agent_id,))
+        docs = conn.execute("SELECT * FROM agent_documents WHERE agent_id = ?", (agent_id,)).fetchall()
+        chunks = conn.execute("SELECT * FROM agent_document_chunks WHERE agent_id = ?", (agent_id,)).fetchall()
+        assert docs == []
+        assert chunks == []
+    finally:
+        conn.close()
