@@ -10,7 +10,7 @@ from starlette.types import Scope
 
 from app.db import init_db
 from app.queue_worker import process_next_job
-from app.routers import agent_categories, agents, conversations, groups, messages, models, settings, tts
+from app.routers import agent_categories, agent_documents, agents, conversations, groups, messages, models, settings, tts
 
 logger = logging.getLogger(__name__)
 
@@ -43,6 +43,7 @@ def create_app() -> FastAPI:
     init_db()
     app = FastAPI(title="Boardroom")
     app.include_router(agents.router)
+    app.include_router(agent_documents.router)
     app.include_router(agent_categories.router)
     app.include_router(groups.router)
     app.include_router(conversations.router)
