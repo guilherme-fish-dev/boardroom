@@ -12,6 +12,8 @@ class Settings(BaseModel):
     max_pending_per_group: str
     assistant_model: str = ""
     max_history_messages: str = "40"
+    embedding_base_url: str = "http://localhost:8080"
+    embedding_model: str = ""
 
     @field_validator("max_pending_per_group", "max_history_messages")
     @classmethod

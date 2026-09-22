@@ -60,9 +60,32 @@ def test_update_settings_sets_assistant_model(db):
             "llama_swap_base_url": "http://localhost:8080",
             "default_vision_model": "",
             "max_pending_per_group": "20",
-            "assistant_model": "qwen2.5-7b",
+            "assistant_model": "mistral-small",
         },
     )
     assert resp.status_code == 200
+    assert resp.json()["assistant_model"] == "mistral-small"
+
+
+def test_get_and_update_embedding_settings(db):
+    client = make_client(db)
     resp = client.get("/api/settings")
-    assert resp.json()["assistant_model"] == "qwen2.5-7b"
+    assert resp.status_code == 200
+    body = resp.json()
+    assert body["embedding_base_url"] == "http://localhost:8080"
+    assert body["embedding_model"] == ""
+
+    resp = client.put(
+        "/api/settings",
+        json={
+            "llama_swap_base_url": "http://localhost:8080",
+            "default_vision_model": "",
+            "max_pending_per_group": "20",
+            "embedding_base_url": "http://localhost:11434",
+            "embedding_model": "nomic-embed-text",
+        },
+    )
+    assert resp.status_code == 200
+    data = resp.json()
+    assert data["embedding_base_url"] == "http://localhost:11434"
+    assert data["embedding_model"] == "nomic-embed-text"
