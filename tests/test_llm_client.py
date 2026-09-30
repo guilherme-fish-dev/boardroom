@@ -32,6 +32,24 @@ def test_chat_completion_text_only_sends_expected_payload():
     assert captured["json"]["messages"][1]["content"] == "oi"
 
 
+def test_chat_completion_falls_back_to_reasoning_content_when_content_empty():
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            200,
+            json={"choices": [{"message": {"content": "", "reasoning_content": "Pensamento detalhado do modelo"}}]},
+        )
+
+    client = _client_with_transport(handler)
+    result = chat_completion(
+        base_url="http://localhost:8080",
+        model="qwen3.8-27b-ud",
+        messages=[{"role": "user", "content": "oi"}],
+        http_client=client,
+    )
+    assert result == "Pensamento detalhado do modelo"
+
+
+
 def test_chat_completion_with_image_builds_multimodal_content():
     captured = {}
 

@@ -79,7 +79,13 @@ def chat_completion(
         _raise_for_status_with_detail(response)
         data = response.json()
         try:
-            return data["choices"][0]["message"]["content"]
+            choice = data["choices"][0]["message"]
+            content = choice.get("content")
+            if (content is None or not str(content).strip()) and choice.get("reasoning_content"):
+                content = choice["reasoning_content"]
+            if content is None:
+                raise KeyError("content")
+            return content
         except (KeyError, IndexError) as exc:
             raise ValueError(f"resposta inesperada do llama-swap: {data}") from exc
     finally:
