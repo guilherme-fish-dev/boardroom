@@ -15,6 +15,7 @@ from app.mentions import extract_mentions
 from app.pdf_extract import extract_text
 from app.routers.messages import enqueue_mentions
 from app.vector_utils import rank_chunks
+from app.web_fetch import web_fetch
 from app.web_search import web_search
 
 logger = logging.getLogger(__name__)
@@ -66,6 +67,14 @@ WEB_SEARCH_INSTRUCTIONS = (
     "Para isso, responda usando SOMENTE esta linha, nada mais: BUSCAR: sua consulta aqui. "
     "Você vai receber os resultados da busca e poderá responder normalmente em seguida, "
     "ou buscar de novo (no máximo 3 vezes) se ainda precisar de mais informação."
+)
+
+WEB_FETCH_INSTRUCTIONS = (
+    "\n\nVocê pode acessar e ler o conteúdo de páginas web diretamente via URL quando precisar de informações de um site ou link compartilhado. "
+    "Para isso, responda usando SOMENTE esta linha, nada mais: ACESSAR: https://exemplo.com (também aceita FETCH: ou LER:). "
+    "Você vai receber o conteúdo da página e poderá responder em seguida. "
+    "ATENÇÃO: Se as informações ou a página web já foram consultadas e estão presentes no histórico da conversa, "
+    "aproveite esses dados e NÃO repita o acesso à mesma URL."
 )
 
 
@@ -143,6 +152,30 @@ def _mention_instructions(other_agent_names: list[str]) -> str:
 # caso vaza como texto normal — um risco menor que ativar uma busca indevida.
 SEARCH_PATTERN = re.compile(r"^\s*BUSCAR:\s*(.+?)\s*$", re.IGNORECASE | re.MULTILINE)
 MAX_SEARCHES_PER_TURN = 3
+
+FETCH_PATTERN = re.compile(
+    r"^\s*(?:ACESSAR|FETCH|LER):\s*(https?://[^\s\"'<>]+)\s*$",
+    re.IGNORECASE | re.MULTILINE,
+)
+MAX_FETCHES_PER_TURN = 3
+
+
+def _get_cached_fetch_result(conn: sqlite3.Connection, conversation_id: int, url: str) -> str | None:
+    """Retorna o conteúdo de um resultado de web fetch anterior na mesma conversa, se já existir."""
+    rows = conn.execute(
+        "SELECT content FROM messages "
+        "WHERE conversation_id = ? AND hidden_kind = 'fetch_result' "
+        "ORDER BY id DESC",
+        (conversation_id,),
+    ).fetchall()
+    for row in rows:
+        content = row["content"]
+        if f'"{url}"' in content or url in content.splitlines()[0]:
+            lines = content.split("\n", 1)
+            if len(lines) > 1:
+                return lines[1]
+            return content
+    return None
 
 
 def _conversation_is_awaiting_user(conn: sqlite3.Connection, conversation_id: int) -> bool:
@@ -281,6 +314,7 @@ def _build_history(
         + _identity_instructions(agent_name)
         + rag_context
         + WEB_SEARCH_INSTRUCTIONS
+        + WEB_FETCH_INSTRUCTIONS
         + SKIP_INSTRUCTIONS
         + WAIT_USER_INSTRUCTIONS
     )
@@ -441,37 +475,66 @@ def _process_agent_turn(conn: sqlite3.Connection, job: sqlite3.Row) -> None:
             raise
 
     searches_done = 0
-    match = SEARCH_PATTERN.search(reply)
-    while match and searches_done < MAX_SEARCHES_PER_TURN:
-        query = match.group(1).strip()
-        try:
-            results = web_search(query)
-        except Exception as exc:
-            results = f"Erro ao buscar: {exc}"
+    fetches_done = 0
+    search_match = SEARCH_PATTERN.search(reply)
+    fetch_match = FETCH_PATTERN.search(reply)
+    while (search_match and searches_done < MAX_SEARCHES_PER_TURN) or (
+        fetch_match and fetches_done < MAX_FETCHES_PER_TURN
+    ):
+        if search_match and searches_done < MAX_SEARCHES_PER_TURN:
+            query = search_match.group(1).strip()
+            try:
+                results = web_search(query)
+            except Exception as exc:
+                results = f"Erro ao buscar: {exc}"
 
-        conn.execute(
-            "INSERT INTO messages (conversation_id, sender_type, content, hidden, hidden_kind) "
-            "VALUES (?, 'system', ?, 1, 'search_result')",
-            (job["conversation_id"], f'Busca por "{query}":\n{results}'),
-        )
+            conn.execute(
+                "INSERT INTO messages (conversation_id, sender_type, content, hidden, hidden_kind) "
+                "VALUES (?, 'system', ?, 1, 'search_result')",
+                (job["conversation_id"], f'Busca por "{query}":\n{results}'),
+            )
 
-        history.append({"role": "assistant", "content": reply})
-        history.append({"role": "user", "content": f'Resultados da busca por "{query}":\n{results}'})
-        reply = chat_completion(base_url=base_url, model=agent["model_name"], messages=history)
-        searches_done += 1
-        match = SEARCH_PATTERN.search(reply)
+            history.append({"role": "assistant", "content": reply})
+            history.append({"role": "user", "content": f'Resultados da busca por "{query}":\n{results}'})
+            reply = chat_completion(base_url=base_url, model=agent["model_name"], messages=history)
+            searches_done += 1
 
-    if match:
+        elif fetch_match and fetches_done < MAX_FETCHES_PER_TURN:
+            url = fetch_match.group(1).strip()
+            cached_result = _get_cached_fetch_result(conn, job["conversation_id"], url)
+            if cached_result is not None:
+                results = cached_result
+            else:
+                try:
+                    results = web_fetch(url)
+                except Exception as exc:
+                    results = f"Erro ao acessar {url}: {exc}"
+
+                conn.execute(
+                    "INSERT INTO messages (conversation_id, sender_type, content, hidden, hidden_kind) "
+                    "VALUES (?, 'system', ?, 1, 'fetch_result')",
+                    (job["conversation_id"], f'Conteúdo de "{url}":\n{results}'),
+                )
+
+            history.append({"role": "assistant", "content": reply})
+            history.append({"role": "user", "content": f'Conteúdo de "{url}":\n{results}'})
+            reply = chat_completion(base_url=base_url, model=agent["model_name"], messages=history)
+            fetches_done += 1
+
+        search_match = SEARCH_PATTERN.search(reply)
+        fetch_match = FETCH_PATTERN.search(reply)
+
+    if search_match or fetch_match:
         history.append({"role": "assistant", "content": reply})
         history.append(
             {
                 "role": "user",
-                "content": "Você atingiu o limite de buscas para esta resposta. Responda com base "
-                "no que você já sabe, sem buscar de novo.",
+                "content": "Você atingiu o limite de consultas para esta resposta. Responda com base "
+                "no que você já sabe, sem buscar ou acessar URLs de novo.",
             }
         )
         reply = chat_completion(base_url=base_url, model=agent["model_name"], messages=history)
-        if SEARCH_PATTERN.search(reply):
+        if SEARCH_PATTERN.search(reply) or FETCH_PATTERN.search(reply):
             reply = "Não consegui concluir a busca a tempo, mas posso ajudar com o que já sei — pode perguntar de novo."
 
     if reply.strip().casefold() == SKIP_MARKER.casefold():

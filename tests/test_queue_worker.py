@@ -1940,3 +1940,171 @@ def test_agent_turn_proceeds_gracefully_when_embedding_fails(db, monkeypatch):
     assert len(calls) == 1
     system_messages = [m["content"] for m in calls[0]["messages"] if m["role"] == "system"]
     assert not any("BASE DE CONHECIMENTO EXCLUSIVA" in sm for sm in system_messages)
+
+
+def test_process_next_job_agent_triggers_web_fetch(db, monkeypatch):
+    conn = get_connection()
+    agent_id = _create_agent(conn)
+    group_id = _create_group(conn)
+    conversation_id = _create_conversation(conn, group_id)
+    _add_member(conn, group_id, agent_id)
+    conn.execute(
+        "INSERT INTO messages (conversation_id, sender_type, content) VALUES (?, 'user', 'leia o site')",
+        (conversation_id,),
+    )
+    conn.execute(
+        "INSERT INTO queue_jobs (conversation_id, agent_id, job_type, priority, payload) "
+        "VALUES (?, ?, 'agent_turn', 1, '{}')",
+        (conversation_id, agent_id),
+    )
+    conn.commit()
+    conn.close()
+
+    replies = iter(["ACESSAR: https://example.com/docs", "O site fala sobre arquitetura."])
+    monkeypatch.setattr("app.queue_worker.chat_completion", lambda **kwargs: next(replies))
+    fetch_calls = []
+    monkeypatch.setattr(
+        "app.queue_worker.web_fetch",
+        lambda url, **kwargs: fetch_calls.append(url) or "# Documentação Oficial\nDetalhes da arquitetura.",
+    )
+
+    process_next_job()
+
+    assert fetch_calls == ["https://example.com/docs"]
+
+    conn = get_connection()
+    try:
+        agent_messages = conn.execute(
+            "SELECT * FROM messages WHERE sender_type = 'agent'"
+        ).fetchall()
+        hidden_messages = conn.execute(
+            "SELECT * FROM messages WHERE hidden = 1 AND hidden_kind = 'fetch_result'"
+        ).fetchall()
+    finally:
+        conn.close()
+
+    assert len(agent_messages) == 1
+    assert agent_messages[0]["content"] == "O site fala sobre arquitetura."
+    assert len(hidden_messages) == 1
+    assert "https://example.com/docs" in hidden_messages[0]["content"]
+    assert "Documentação Oficial" in hidden_messages[0]["content"]
+
+
+def test_process_next_job_web_fetch_cache_reuse_across_agents(db, monkeypatch):
+    conn = get_connection()
+    agent_id = _create_agent(conn, name="agente2")
+    group_id = _create_group(conn)
+    conversation_id = _create_conversation(conn, group_id)
+    _add_member(conn, group_id, agent_id)
+
+    # Simula que uma mensagem fetch_result já foi gravada na conversa anteriormente
+    url = "https://example.com/artigo"
+    cached_content = f'Conteúdo de "{url}":\n# Artigo em cache\nTexto do artigo salvo anteriormente.'
+    conn.execute(
+        "INSERT INTO messages (conversation_id, sender_type, content, hidden, hidden_kind) "
+        "VALUES (?, 'system', ?, 1, 'fetch_result')",
+        (conversation_id, cached_content),
+    )
+    conn.execute(
+        "INSERT INTO queue_jobs (conversation_id, agent_id, job_type, priority, payload) "
+        "VALUES (?, ?, 'agent_turn', 1, '{}')",
+        (conversation_id, agent_id),
+    )
+    conn.commit()
+    conn.close()
+
+    replies = iter([f"LER: {url}", "Li o artigo a partir do cache com sucesso."])
+    chat_calls = []
+    monkeypatch.setattr(
+        "app.queue_worker.chat_completion",
+        lambda **kwargs: chat_calls.append(kwargs) or next(replies),
+    )
+
+    fetch_calls = []
+    monkeypatch.setattr("app.queue_worker.web_fetch", lambda *args, **kwargs: fetch_calls.append(args))
+
+    process_next_job()
+
+    # web_fetch NÃO deve ter sido chamado pela rede pois o conteúdo já existia na conversa
+    assert len(fetch_calls) == 0
+
+    # O modelo recebeu o conteúdo do cache no histórico da segunda chamada
+    assert len(chat_calls) == 2
+    last_user_msg = chat_calls[1]["messages"][-1]["content"]
+    assert "Artigo em cache" in last_user_msg
+
+
+def test_process_next_job_web_fetch_error_handling(db, monkeypatch):
+    conn = get_connection()
+    agent_id = _create_agent(conn)
+    group_id = _create_group(conn)
+    conversation_id = _create_conversation(conn, group_id)
+    _add_member(conn, group_id, agent_id)
+    conn.execute(
+        "INSERT INTO queue_jobs (conversation_id, agent_id, job_type, priority, payload) "
+        "VALUES (?, ?, 'agent_turn', 1, '{}')",
+        (conversation_id, agent_id),
+    )
+    conn.commit()
+    conn.close()
+
+    replies = iter(["FETCH: https://offline.example.com", "O site está fora do ar, mas posso responder sem ele."])
+    chat_calls = []
+    monkeypatch.setattr(
+        "app.queue_worker.chat_completion",
+        lambda **kwargs: chat_calls.append(kwargs) or next(replies),
+    )
+
+    def mock_fetch_fail(url, **kwargs):
+        raise RuntimeError("Site unreachable")
+
+    monkeypatch.setattr("app.queue_worker.web_fetch", mock_fetch_fail)
+
+    process_next_job()
+
+    # O job finalizou com sucesso
+    conn = get_connection()
+    try:
+        agent_msgs = conn.execute("SELECT * FROM messages WHERE sender_type = 'agent'").fetchall()
+        jobs = conn.execute("SELECT * FROM queue_jobs").fetchall()
+    finally:
+        conn.close()
+
+    assert len(agent_msgs) == 1
+    assert jobs[0]["status"] == "done"
+    assert "Erro ao acessar" in chat_calls[1]["messages"][-1]["content"]
+
+
+def test_build_history_includes_fetch_results_for_next_agent(db):
+    from app.queue_worker import _build_history
+
+    conn = get_connection()
+    agent_id = _create_agent(conn, name="agente_leitor")
+    group_id = _create_group(conn)
+    conversation_id = _create_conversation(conn, group_id)
+    _add_member(conn, group_id, agent_id)
+
+    # Inserir um resultado de web fetch oculto gravado anteriormente
+    conn.execute(
+        "INSERT INTO messages (conversation_id, sender_type, content, hidden, hidden_kind) "
+        "VALUES (?, 'system', ?, 1, 'fetch_result')",
+        (conversation_id, 'Conteúdo de "https://example.com/noticia":\nTexto importante da notícia'),
+    )
+    conn.commit()
+
+    history = _build_history(
+        conn,
+        conversation_id,
+        "Você é um analista.",
+        agent_id,
+        "agente_leitor",
+        exclude_image_descriptions=False,
+    )
+    conn.close()
+
+    # O histórico deve conter a mensagem com o conteúdo da notícia como contexto (role user)
+    matching = [m for m in history if "Texto importante da notícia" in m["content"]]
+    assert len(matching) == 1
+    assert matching[0]["role"] == "user"
+
+
