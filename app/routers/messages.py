@@ -228,7 +228,7 @@ def enqueue_mentions(
 # hidden at all). search_result is the one hidden kind that's useful to *show* the user (so
 # they can tell a reply was actually backed by a web search, not guessed) — displayed as a
 # small chip rather than a full bubble, so it stays included here despite hidden=1.
-_VISIBLE_MESSAGES_WHERE = "conversation_id = ? AND (hidden = 0 OR hidden_kind = 'search_result')"
+_VISIBLE_MESSAGES_WHERE = "conversation_id = ? AND (hidden = 0 OR hidden_kind IN ('search_result', 'fetch_result'))"
 
 
 @router.get("", response_model=list[MessageOut])

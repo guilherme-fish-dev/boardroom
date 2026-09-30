@@ -520,9 +520,9 @@ async function refreshHiddenMessages() {
   if (generation !== state.pollGeneration) return;
   const container = document.getElementById("hidden-messages-list");
   container.innerHTML = "";
-  // search_result is hidden=1 but already shown as a chip in the main timeline
-  // (see _VISIBLE_MESSAGES_WHERE) — excluding it here avoids showing it twice.
-  const hidden = messages.filter((m) => m.hidden && m.hidden_kind !== "search_result");
+  // search_result and fetch_result are hidden=1 but already shown as a chip in the main timeline
+  // (see _VISIBLE_MESSAGES_WHERE) — excluding them here avoids showing them twice.
+  const hidden = messages.filter((m) => m.hidden && m.hidden_kind !== "search_result" && m.hidden_kind !== "fetch_result");
   if (hidden.length === 0) {
     container.textContent = "Nenhuma.";
     return;
@@ -631,8 +631,11 @@ function renderSearchChip(message) {
 
   const chip = document.createElement("div");
   chip.className = "search-chip";
-  const firstLine = message.content.split("\n")[0] || "Pesquisou na internet";
-  chip.textContent = `🔍 ${firstLine}`;
+  const isFetch = message.hidden_kind === "fetch_result";
+  const icon = isFetch ? "🌐" : "🔍";
+  const defaultLabel = isFetch ? "Acessou página web" : "Pesquisou na internet";
+  const firstLine = message.content.split("\n")[0] || defaultLabel;
+  chip.textContent = `${icon} ${firstLine}`;
   chip.title = message.content;
   row.appendChild(chip);
 
@@ -652,7 +655,7 @@ function renderSearchChip(message) {
 }
 
 function renderMessage(message) {
-  if (message.hidden_kind === "search_result") {
+  if (message.hidden_kind === "search_result" || message.hidden_kind === "fetch_result") {
     renderSearchChip(message);
     return;
   }

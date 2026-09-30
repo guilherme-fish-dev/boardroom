@@ -1068,3 +1068,22 @@ def test_enqueue_mentions_allows_multiple_turns_when_limit_is_2(db):
         assert jobs == []
     finally:
         conn.close()
+
+
+def test_list_messages_includes_fetch_result_chip(db):
+    client = make_client(db)
+    group, agent, conversation = _setup_group_with_agent(client)
+    conn = get_connection()
+    try:
+        conn.execute(
+            "INSERT INTO messages (conversation_id, sender_type, content, hidden, hidden_kind) "
+            "VALUES (?, 'system', ?, 1, 'fetch_result')",
+            (conversation["id"], 'Conteúdo de "https://example.com":\nTexto extraído'),
+        )
+        conn.commit()
+    finally:
+        conn.close()
+
+    visible = client.get(f"/api/conversations/{conversation['id']}/messages").json()
+    assert any(m["hidden_kind"] == "fetch_result" for m in visible)
+
