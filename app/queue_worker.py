@@ -454,23 +454,35 @@ def _process_agent_turn(conn: sqlite3.Connection, job: sqlite3.Row) -> None:
     except httpx.HTTPStatusError as exc:
         err_text = str(exc).casefold()
         if "exceed" in err_text and ("context" in err_text or "token" in err_text):
-            logger.warning(f"Contexto excedido para job {job['id']}. Tentando fallback com histórico reduzido...")
-            reduced_history = _build_history(
-                conn,
-                job["conversation_id"],
-                agent["persona_prompt"],
-                agent["id"],
-                agent["name"],
-                exclude_image_descriptions=image_base64 is not None,
-                max_messages=15,
-            )
-            reply = chat_completion(
-                base_url=base_url,
-                model=agent["model_name"],
-                messages=reduced_history,
-                image_base64=image_base64,
-            )
-            history = reduced_history
+            logger.warning(f"Contexto excedido para job {job['id']}. Tentando fallback progressivo com histórico reduzido...")
+            success = False
+            for fallback_max in (15, 8, 4, 1):
+                try:
+                    reduced_history = _build_history(
+                        conn,
+                        job["conversation_id"],
+                        agent["persona_prompt"],
+                        agent["id"],
+                        agent["name"],
+                        exclude_image_descriptions=image_base64 is not None,
+                        max_messages=fallback_max,
+                    )
+                    reply = chat_completion(
+                        base_url=base_url,
+                        model=agent["model_name"],
+                        messages=reduced_history,
+                        image_base64=image_base64,
+                    )
+                    history = reduced_history
+                    success = True
+                    break
+                except httpx.HTTPStatusError as inner_exc:
+                    inner_err = str(inner_exc).casefold()
+                    if "exceed" in inner_err and ("context" in inner_err or "token" in inner_err):
+                        continue
+                    raise
+            if not success:
+                raise
         else:
             raise
 
