@@ -6,6 +6,9 @@ const state = {
   activeView: "channel",
   agents: [],
   agentCategories: [],
+  agentSearchTerm: "",
+  agentFilterCategoryId: "",
+  agentFilterModel: "",
   members: [],
   mention: { active: false, start: -1, end: -1, activeIndex: 0, candidates: [] },
   agentMentionSettings: {},
@@ -189,6 +192,38 @@ function renderConversationContext() {
   const el = document.getElementById("context-conversation-info");
   el.innerHTML = "";
   const conversation = state.conversations.find((c) => c.id === state.activeConversationId);
+  const maxTurnsSelect = document.getElementById("conversation-max-turns");
+  if (maxTurnsSelect) {
+    if (conversation) {
+      maxTurnsSelect.disabled = false;
+      maxTurnsSelect.value =
+        conversation.max_turns_per_agent == null
+          ? "unlimited"
+          : String(conversation.max_turns_per_agent);
+      maxTurnsSelect.onchange = async () => {
+        if (!state.activeConversationId || !state.activeGroupId) return;
+        const val = maxTurnsSelect.value;
+        const maxTurns = val === "unlimited" ? null : parseInt(val, 10);
+        try {
+          const updated = await api(
+            `/api/groups/${state.activeGroupId}/conversations/${state.activeConversationId}`,
+            {
+              method: "PUT",
+              body: JSON.stringify({ max_turns_per_agent: maxTurns }),
+            }
+          );
+          const c = state.conversations.find((x) => x.id === state.activeConversationId);
+          if (c) c.max_turns_per_agent = updated.max_turns_per_agent;
+        } catch (err) {
+          console.error("Falha ao salvar limite de respostas:", err);
+        }
+      };
+    } else {
+      maxTurnsSelect.disabled = true;
+      maxTurnsSelect.value = "1";
+      maxTurnsSelect.onchange = null;
+    }
+  }
   if (!conversation) return;
 
   const created = new Date(conversation.created_at.replace(" ", "T") + "Z");
@@ -947,33 +982,227 @@ async function loadAgentCategories() {
   state.agentCategories = await api("/api/agent-categories");
   renderAgentCategoryList();
   renderAgentCategoryCheckboxes([]);
+  updateAgentCategoryFilterSelect();
+}
+
+function updateAgentCategoryFilterSelect() {
+  const select = document.getElementById("agent-filter-category");
+  if (!select) return;
+  const currentVal = state.agentFilterCategoryId;
+  select.innerHTML = "";
+
+  const defaultOpt = document.createElement("option");
+  defaultOpt.value = "";
+  defaultOpt.textContent = `Todas as categorias (${state.agents.length})`;
+  select.appendChild(defaultOpt);
+
+  for (const cat of state.agentCategories) {
+    const opt = document.createElement("option");
+    opt.value = String(cat.id);
+    const count = state.agents.filter(
+      (a) => a.category_ids && a.category_ids.includes(cat.id)
+    ).length;
+    opt.textContent = `${cat.name} (${count})`;
+    select.appendChild(opt);
+  }
+
+  select.value = currentVal || "";
+}
+
+function updateAgentModelFilterSelect() {
+  const select = document.getElementById("agent-filter-model");
+  if (!select) return;
+  const currentVal = state.agentFilterModel;
+  select.innerHTML = "";
+
+  const defaultOpt = document.createElement("option");
+  defaultOpt.value = "";
+  defaultOpt.textContent = "Todos os modelos";
+  select.appendChild(defaultOpt);
+
+  const modelCounts = {};
+  for (const a of state.agents) {
+    if (a.model_name) {
+      modelCounts[a.model_name] = (modelCounts[a.model_name] || 0) + 1;
+    }
+  }
+
+  const sortedModels = Object.keys(modelCounts).sort((a, b) => a.localeCompare(b));
+  for (const model of sortedModels) {
+    const opt = document.createElement("option");
+    opt.value = model;
+    opt.textContent = `${model} (${modelCounts[model]})`;
+    select.appendChild(opt);
+  }
+
+  select.value = currentVal || "";
 }
 
 async function loadAgents() {
   state.agents = await api("/api/agents");
+  updateAgentCategoryFilterSelect();
+  updateAgentModelFilterSelect();
+  renderAgentList();
+}
+
+function renderAgentList() {
   const list = document.getElementById("agent-list");
+  if (!list) return;
   list.innerHTML = "";
+
+  const countBadge = document.getElementById("agent-count-badge");
+  if (countBadge) countBadge.textContent = String(state.agents.length);
+
+  const query = (state.agentSearchTerm || "").trim().toLowerCase();
+  const catFilterId = state.agentFilterCategoryId ? Number(state.agentFilterCategoryId) : null;
+  const modelFilter = state.agentFilterModel || "";
+
+  const filtered = state.agents.filter((agent) => {
+    if (query) {
+      const nameMatch = agent.name.toLowerCase().includes(query);
+      const subtitleMatch = (agent.subtitle || "").toLowerCase().includes(query);
+      const modelMatch = (agent.model_name || "").toLowerCase().includes(query);
+      if (!nameMatch && !subtitleMatch && !modelMatch) return false;
+    }
+    if (catFilterId !== null) {
+      if (!agent.category_ids || !agent.category_ids.includes(catFilterId)) {
+        return false;
+      }
+    }
+    if (modelFilter) {
+      if (agent.model_name !== modelFilter) return false;
+    }
+    return true;
+  });
+
+  const isFiltered = Boolean(query || catFilterId !== null || modelFilter);
+  const statusEl = document.getElementById("agent-filter-status");
+  const resetBtn = document.getElementById("agent-reset-filters-btn");
+  const clearSearchBtn = document.getElementById("agent-clear-search-btn");
+
+  if (clearSearchBtn) {
+    clearSearchBtn.classList.toggle("hidden", !query);
+  }
+  if (resetBtn) {
+    resetBtn.classList.toggle("hidden", !isFiltered);
+  }
+  if (statusEl) {
+    if (isFiltered) {
+      statusEl.textContent = `Mostrando ${filtered.length} de ${state.agents.length}`;
+    } else {
+      statusEl.textContent = `${state.agents.length} agente${state.agents.length === 1 ? "" : "s"}`;
+    }
+  }
 
   if (state.agents.length === 0) {
     const li = document.createElement("li");
     li.className = "empty-hint";
-    li.textContent = "Nenhum agente ainda — crie o primeiro abaixo.";
+    li.textContent = "Nenhum agente ainda — crie o primeiro ao lado.";
     list.appendChild(li);
     return;
   }
 
-  for (const agent of state.agents) {
+  if (filtered.length === 0) {
     const li = document.createElement("li");
+    li.className = "empty-hint";
+    li.innerHTML = `<span>Nenhum agente encontrado para os filtros.</span>`;
+    const clearBtn = document.createElement("button");
+    clearBtn.type = "button";
+    clearBtn.className = "btn-secondary btn-sm";
+    clearBtn.style.marginTop = "6px";
+    clearBtn.textContent = "Limpar filtros";
+    clearBtn.onclick = () => resetAgentFilters();
+    li.appendChild(clearBtn);
+    list.appendChild(li);
+    return;
+  }
+
+  for (const agent of filtered) {
+    const li = document.createElement("li");
+    li.dataset.agentId = String(agent.id);
+    if (state.editingAgentId === agent.id) {
+      li.classList.add("active");
+    }
+
     const dot = document.createElement("span");
     dot.className = "agent-avatar-dot";
     dot.style.background = agentColor(agent.name);
     li.appendChild(dot);
-    const label = document.createElement("span");
-    label.textContent = `${agent.name} (${agent.model_name}${agent.vision_capable ? ", visão" : ""})`;
-    li.appendChild(label);
-    li.onclick = () => startEditingAgent(agent);
+
+    const content = document.createElement("div");
+    content.className = "agent-item-content";
+
+    const header = document.createElement("div");
+    header.className = "agent-item-header";
+    const nameSpan = document.createElement("span");
+    nameSpan.className = "agent-item-name";
+    nameSpan.textContent = agent.name;
+    header.appendChild(nameSpan);
+    content.appendChild(header);
+
+    const meta = document.createElement("div");
+    meta.className = "agent-item-meta";
+    const modelBadge = document.createElement("span");
+    modelBadge.className = "agent-badge-model";
+    modelBadge.textContent = agent.model_name;
+    meta.appendChild(modelBadge);
+
+    if (agent.vision_capable) {
+      const visionBadge = document.createElement("span");
+      visionBadge.className = "agent-badge-vision";
+      visionBadge.textContent = "👁️ visão";
+      meta.appendChild(visionBadge);
+    }
+    content.appendChild(meta);
+
+    if (agent.subtitle) {
+      const subtitleEl = document.createElement("div");
+      subtitleEl.className = "agent-item-subtitle";
+      subtitleEl.textContent = agent.subtitle;
+      subtitleEl.title = agent.subtitle;
+      content.appendChild(subtitleEl);
+    }
+
+    if (agent.category_ids && agent.category_ids.length > 0 && state.agentCategories.length > 0) {
+      const catNames = agent.category_ids
+        .map((id) => state.agentCategories.find((c) => c.id === id)?.name)
+        .filter(Boolean);
+      if (catNames.length > 0) {
+        const catsEl = document.createElement("div");
+        catsEl.className = "agent-item-categories";
+        for (const catName of catNames) {
+          const tag = document.createElement("span");
+          tag.className = "agent-cat-tag";
+          tag.textContent = catName;
+          catsEl.appendChild(tag);
+        }
+        content.appendChild(catsEl);
+      }
+    }
+
+    li.appendChild(content);
+
+    li.onclick = () => {
+      startEditingAgent(agent);
+      if (window.innerWidth <= 960) {
+        document.querySelector(".agents-editor-pane")?.scrollIntoView({ behavior: "smooth" });
+      }
+    };
     list.appendChild(li);
   }
+}
+
+function resetAgentFilters() {
+  state.agentSearchTerm = "";
+  state.agentFilterCategoryId = "";
+  state.agentFilterModel = "";
+  const searchInput = document.getElementById("agent-search-input");
+  const catSelect = document.getElementById("agent-filter-category");
+  const modelSelect = document.getElementById("agent-filter-model");
+  if (searchInput) searchInput.value = "";
+  if (catSelect) catSelect.value = "";
+  if (modelSelect) modelSelect.value = "";
+  renderAgentList();
 }
 
 function startEditingAgent(agent) {
@@ -987,6 +1216,20 @@ function startEditingAgent(agent) {
   document.getElementById("agent-submit-btn").textContent = "Atualizar agente";
   document.getElementById("cancel-edit-agent-btn").classList.remove("hidden");
   document.getElementById("delete-agent-btn").classList.remove("hidden");
+
+  const titleEl = document.getElementById("agent-editor-title");
+  if (titleEl) titleEl.textContent = `Editando: ${agent.name}`;
+  const subEl = document.getElementById("agent-editor-subtitle");
+  if (subEl) subEl.textContent = "Modifique os dados do agente abaixo";
+  const dotEl = document.getElementById("agent-editor-dot");
+  if (dotEl) {
+    dotEl.classList.remove("hidden");
+    dotEl.style.background = agentColor(agent.name);
+  }
+
+  for (const li of document.querySelectorAll("#agent-list li")) {
+    li.classList.toggle("active", li.dataset.agentId === String(agent.id));
+  }
 
   const ragSec = document.getElementById("agent-rag-section");
   if (ragSec) {
@@ -1003,6 +1246,17 @@ function stopEditingAgent() {
   document.getElementById("delete-agent-btn").classList.add("hidden");
   renderAgentCategoryCheckboxes([]);
   loadModels();
+
+  const titleEl = document.getElementById("agent-editor-title");
+  if (titleEl) titleEl.textContent = "Novo agente";
+  const subEl = document.getElementById("agent-editor-subtitle");
+  if (subEl) subEl.textContent = "Preencha os dados abaixo para cadastrar";
+  const dotEl = document.getElementById("agent-editor-dot");
+  if (dotEl) dotEl.classList.add("hidden");
+
+  for (const li of document.querySelectorAll("#agent-list li")) {
+    li.classList.remove("active");
+  }
 
   const ragSec = document.getElementById("agent-rag-section");
   if (ragSec) {
@@ -1069,9 +1323,9 @@ async function loadAgentDocuments(agentId) {
   }
 }
 
-async function populateModelSelect(selectEl, currentValue, { allowEmpty, emptyLabel, onError } = {}) {
+async function populateModelSelect(selectEl, currentValue, { allowEmpty, emptyLabel, onError, source } = {}) {
   try {
-    const data = await api("/api/models");
+    const data = await api(source ? `/api/models?source=${source}` : "/api/models");
     selectEl.innerHTML = "";
     selectEl.disabled = false;
 
@@ -1092,7 +1346,7 @@ async function populateModelSelect(selectEl, currentValue, { allowEmpty, emptyLa
     if (currentValue && !data.models.includes(currentValue)) {
       const orphanOption = document.createElement("option");
       orphanOption.value = currentValue;
-      orphanOption.textContent = `${currentValue} (não encontrado no llama-swap)`;
+      orphanOption.textContent = `${currentValue} (não encontrado no servidor)`;
       selectEl.appendChild(orphanOption);
     }
 
@@ -1103,7 +1357,7 @@ async function populateModelSelect(selectEl, currentValue, { allowEmpty, emptyLa
     selectEl.innerHTML = "";
     const errorOption = document.createElement("option");
     errorOption.value = currentValue || "";
-    errorOption.textContent = "Erro ao carregar modelos (verifique o llama-swap)";
+    errorOption.textContent = "Erro ao carregar modelos (verifique a URL do servidor)";
     errorOption.disabled = true;
     errorOption.selected = true;
     selectEl.appendChild(errorOption);
@@ -1131,7 +1385,6 @@ async function loadSettings() {
   document.getElementById("setting-base-url").value = settings.llama_swap_base_url;
   document.getElementById("setting-max-pending").value = settings.max_pending_per_group;
   document.getElementById("setting-embedding-base-url").value = settings.embedding_base_url || "";
-  document.getElementById("setting-embedding-model").value = settings.embedding_model || "";
 
   // Sem onError: ao contrário do formulário de agente, falha ao buscar modelos
   // aqui não deve travar o botão "Salvar" de Configurações (o usuário pode estar
@@ -1145,6 +1398,17 @@ async function loadSettings() {
     document.getElementById("setting-assistant-model"),
     settings.assistant_model,
     { allowEmpty: true, emptyLabel: "nenhum (não configurado)" }
+  );
+  await loadEmbeddingModels(settings.embedding_model);
+}
+
+// Lista a partir de embedding_base_url (pode ser outro servidor, ex.: Ollama).
+// Usa a URL salva, então é recarregada após salvar as Configurações.
+function loadEmbeddingModels(currentValue) {
+  return populateModelSelect(
+    document.getElementById("setting-embedding-model"),
+    currentValue,
+    { allowEmpty: true, emptyLabel: "nenhum (não configurado)", source: "embedding" }
   );
 }
 
@@ -1186,9 +1450,43 @@ document.getElementById("group-search").addEventListener("input", (e) => {
 
 document.getElementById("nav-agents").onclick = async () => {
   showView("agents");
+  await loadAgentCategories();
   await loadAgents();
   await loadModels();
-  await loadAgentCategories();
+};
+
+document.getElementById("create-agent-btn").onclick = () => {
+  stopEditingAgent();
+  document.getElementById("agent-name").focus();
+  if (window.innerWidth <= 960) {
+    document.querySelector(".agents-editor-pane")?.scrollIntoView({ behavior: "smooth" });
+  }
+};
+
+document.getElementById("agent-search-input").addEventListener("input", (e) => {
+  state.agentSearchTerm = e.target.value;
+  renderAgentList();
+});
+
+document.getElementById("agent-clear-search-btn").onclick = () => {
+  state.agentSearchTerm = "";
+  document.getElementById("agent-search-input").value = "";
+  renderAgentList();
+  document.getElementById("agent-search-input").focus();
+};
+
+document.getElementById("agent-filter-category").addEventListener("change", (e) => {
+  state.agentFilterCategoryId = e.target.value;
+  renderAgentList();
+});
+
+document.getElementById("agent-filter-model").addEventListener("change", (e) => {
+  state.agentFilterModel = e.target.value;
+  renderAgentList();
+});
+
+document.getElementById("agent-reset-filters-btn").onclick = () => {
+  resetAgentFilters();
 };
 
 document.getElementById("nav-agents-toggle").onclick = () => {
@@ -1308,6 +1606,7 @@ document.getElementById("agent-category-form").onsubmit = async (e) => {
   state.agentCategories = await api("/api/agent-categories");
   renderAgentCategoryList();
   renderAgentCategoryCheckboxes(previouslyChecked);
+  updateAgentCategoryFilterSelect();
 };
 
 document.getElementById("cancel-edit-agent-btn").onclick = () => {
@@ -1419,6 +1718,7 @@ document.getElementById("settings-form").onsubmit = async (e) => {
       embedding_model: document.getElementById("setting-embedding-model").value,
     }),
   });
+  await loadEmbeddingModels(document.getElementById("setting-embedding-model").value);
 };
 
 const docUploadBtn = document.getElementById("agent-doc-upload-btn");

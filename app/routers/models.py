@@ -1,3 +1,5 @@
+from typing import Literal
+
 from fastapi import APIRouter, HTTPException
 
 from app.db import get_connection, get_setting
@@ -7,10 +9,12 @@ router = APIRouter(prefix="/api/models", tags=["models"])
 
 
 @router.get("")
-def get_models() -> dict:
+def get_models(source: Literal["llm", "embedding"] = "llm") -> dict:
     conn = get_connection()
     try:
         base_url = get_setting(conn, "llama_swap_base_url")
+        if source == "embedding":
+            base_url = get_setting(conn, "embedding_base_url") or base_url
     finally:
         conn.close()
 
@@ -19,7 +23,7 @@ def get_models() -> dict:
     except Exception as exc:
         raise HTTPException(
             status_code=502,
-            detail=f"não foi possível buscar modelos do llama-swap: {exc}",
+            detail=f"não foi possível buscar modelos de {base_url}: {exc}",
         )
 
     return {"models": models}

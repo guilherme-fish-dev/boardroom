@@ -1,7 +1,7 @@
 import re
 
 
-def chunk_text(text: str, chunk_size: int = 1200, overlap: int = 150) -> list[str]:
+def chunk_text(text: str, chunk_size: int = 500, overlap: int = 80) -> list[str]:
     """Splits a document text into smaller chunks with overlap.
     Prefers splitting at natural boundaries (paragraphs, lines, sentence endings, spaces).
     """

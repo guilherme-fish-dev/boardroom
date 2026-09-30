@@ -624,3 +624,13 @@ def test_agent_documents_tables_and_settings(db):
         assert chunks == []
     finally:
         conn.close()
+
+
+def test_init_db_adds_max_turns_per_agent_column_to_conversations(db):
+    conn = get_connection()
+    try:
+        columns = {row["name"] for row in conn.execute("PRAGMA table_info(conversations)")}
+    finally:
+        conn.close()
+    assert "max_turns_per_agent" in columns
+

@@ -357,3 +357,55 @@ def test_select_all_shortcut_sets_every_member_then_clears_them(db):
         leo["id"]: False,
         ana["id"]: False,
     }
+
+
+def test_conversation_max_turns_per_agent_crud(db):
+    client = make_client(db)
+    group = _create_group(client)
+
+    # Conversa 'Geral' padrão deve ter max_turns_per_agent = 1
+    geral = client.get(f"/api/groups/{group['id']}/conversations").json()[0]
+    assert geral["max_turns_per_agent"] == 1
+
+    # Criação com valor customizado (ex: 3)
+    created = client.post(
+        f"/api/groups/{group['id']}/conversations",
+        json={"name": "Debate", "max_turns_per_agent": 3},
+    ).json()
+    assert created["name"] == "Debate"
+    assert created["max_turns_per_agent"] == 3
+
+    # Criação com unlimited (None)
+    unlimited = client.post(
+        f"/api/groups/{group['id']}/conversations",
+        json={"name": "Livre", "max_turns_per_agent": None},
+    ).json()
+    assert unlimited["max_turns_per_agent"] is None
+
+    # Atualização para 2
+    updated = client.put(
+        f"/api/groups/{group['id']}/conversations/{created['id']}",
+        json={"max_turns_per_agent": 2},
+    ).json()
+    assert updated["max_turns_per_agent"] == 2
+    assert updated["name"] == "Debate"
+
+    # Atualização para unlimited
+    updated_unlimited = client.put(
+        f"/api/groups/{group['id']}/conversations/{created['id']}",
+        json={"max_turns_per_agent": None},
+    ).json()
+    assert updated_unlimited["max_turns_per_agent"] is None
+
+    # Rejeição de valores menores que 1
+    bad_resp = client.put(
+        f"/api/groups/{group['id']}/conversations/{created['id']}",
+        json={"max_turns_per_agent": 0},
+    )
+    assert bad_resp.status_code == 400
+
+    bad_create = client.post(
+        f"/api/groups/{group['id']}/conversations",
+        json={"name": "Invalida", "max_turns_per_agent": -1},
+    )
+    assert bad_create.status_code == 400

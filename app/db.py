@@ -30,7 +30,9 @@ CREATE TABLE IF NOT EXISTS conversations (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     group_id INTEGER NOT NULL REFERENCES groups(id) ON DELETE CASCADE,
     name TEXT NOT NULL,
-    created_at TEXT NOT NULL DEFAULT (datetime('now'))
+    created_at TEXT NOT NULL DEFAULT (datetime('now')),
+    stopped_at TEXT,
+    max_turns_per_agent INTEGER DEFAULT 1
 );
 
 CREATE TABLE IF NOT EXISTS messages (
@@ -165,6 +167,12 @@ def _ensure_conversations_stopped_at_column(conn: sqlite3.Connection) -> None:
     columns = {row["name"] for row in conn.execute("PRAGMA table_info(conversations)")}
     if "stopped_at" not in columns:
         conn.execute("ALTER TABLE conversations ADD COLUMN stopped_at TEXT")
+
+
+def _ensure_conversations_max_turns_per_agent_column(conn: sqlite3.Connection) -> None:
+    columns = {row["name"] for row in conn.execute("PRAGMA table_info(conversations)")}
+    if "max_turns_per_agent" not in columns:
+        conn.execute("ALTER TABLE conversations ADD COLUMN max_turns_per_agent INTEGER DEFAULT 1")
 
 
 def _ensure_queue_jobs_allows_extract_pdf(conn: sqlite3.Connection) -> None:
@@ -334,6 +342,7 @@ def init_db() -> None:
         _ensure_conversations_table(conn)
         _ensure_pdf_path_column(conn)
         _ensure_conversations_stopped_at_column(conn)
+        _ensure_conversations_max_turns_per_agent_column(conn)
         _ensure_queue_jobs_allows_extract_pdf(conn)
         _recover_orphaned_processing_jobs(conn)
         for key, value in DEFAULT_SETTINGS.items():

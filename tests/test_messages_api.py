@@ -853,3 +853,218 @@ def test_list_messages_include_hidden_returns_hidden_messages(db):
         f"/api/conversations/{conversation['id']}/messages", params={"include_hidden": "true"}
     ).json()
     assert "texto extraido oculto" in [m["content"] for m in with_hidden]
+
+
+def test_enqueue_mentions_respects_max_turns_per_agent(db):
+    client = make_client(db)
+    group, bob, conversation = _setup_group_with_agent(client, agent_name="bob")
+    alice = client.post(
+        "/api/agents",
+        json={"name": "alice", "persona_prompt": "x", "model_name": "m", "vision_capable": False},
+    ).json()
+    client.post(f"/api/groups/{group['id']}/members", json={"agent_id": alice["id"]})
+
+    conn = get_connection()
+    try:
+        from app.routers.messages import enqueue_mentions
+
+        # Turno 1 iniciado pelo usuário chamando bob
+        cur_u = conn.execute(
+            "INSERT INTO messages (conversation_id, sender_type, content) VALUES (?, 'user', '@bob olá')",
+            (conversation["id"],),
+        )
+        u_id = cur_u.lastrowid
+        enqueue_mentions(conn, conversation["id"], u_id, "@bob olá")
+        conn.commit()
+
+        # Bob deve estar enfileirado
+        jobs = conn.execute("SELECT agent_id FROM queue_jobs WHERE status = 'pending'").fetchall()
+        assert [j["agent_id"] for j in jobs] == [bob["id"]]
+
+        # Simula resposta de Bob (1ª resposta dele no turno)
+        conn.execute("UPDATE queue_jobs SET status = 'done'")
+        cur_b = conn.execute(
+            "INSERT INTO messages (conversation_id, sender_type, sender_id, content) VALUES (?, 'agent', ?, '@alice o que acha?')",
+            (conversation["id"], bob["id"]),
+        )
+        b_id = cur_b.lastrowid
+        enqueue_mentions(conn, conversation["id"], b_id, "@alice o que acha?", author_agent_id=bob["id"])
+        conn.commit()
+
+        # Alice deve estar enfileirada (1ª vez dela)
+        jobs = conn.execute("SELECT agent_id FROM queue_jobs WHERE status = 'pending'").fetchall()
+        assert [j["agent_id"] for j in jobs] == [alice["id"]]
+
+        # Simula resposta de Alice mencionando Bob de volta
+        conn.execute("UPDATE queue_jobs SET status = 'done'")
+        cur_a = conn.execute(
+            "INSERT INTO messages (conversation_id, sender_type, sender_id, content) VALUES (?, 'agent', ?, '@bob concordo, e você?')",
+            (conversation["id"], alice["id"]),
+        )
+        a_id = cur_a.lastrowid
+        # Como o limite por turno da conversa é 1 e Bob já respondeu 1 vez neste turno, ele NÃO deve ser enfileirado
+        enqueue_mentions(conn, conversation["id"], a_id, "@bob concordo, e você?", author_agent_id=alice["id"])
+        conn.commit()
+
+        jobs = conn.execute("SELECT agent_id FROM queue_jobs WHERE status = 'pending'").fetchall()
+        assert jobs == []
+    finally:
+        conn.close()
+
+
+def test_enqueue_mentions_counts_pending_jobs_towards_limit(db):
+    """Se dois agentes mencionam um terceiro no mesmo turno antes dele responder,
+    o terceiro só deve ser enfileirado 1 vez se o limite for 1."""
+    client = make_client(db)
+    group, bob, conversation = _setup_group_with_agent(client, agent_name="bob")
+    alice = client.post(
+        "/api/agents",
+        json={"name": "alice", "persona_prompt": "x", "model_name": "m", "vision_capable": False},
+    ).json()
+    carla = client.post(
+        "/api/agents",
+        json={"name": "carla", "persona_prompt": "x", "model_name": "m", "vision_capable": False},
+    ).json()
+    client.post(f"/api/groups/{group['id']}/members", json={"agent_id": alice["id"]})
+    client.post(f"/api/groups/{group['id']}/members", json={"agent_id": carla["id"]})
+
+    conn = get_connection()
+    try:
+        from app.routers.messages import enqueue_mentions
+
+        # Usuário inicia o turno
+        cur_u = conn.execute(
+            "INSERT INTO messages (conversation_id, sender_type, content) VALUES (?, 'user', 'início')",
+            (conversation["id"],),
+        )
+        u_id = cur_u.lastrowid
+
+        # Bob menciona Carla -> Carla enfileirada (1 pending job)
+        cur_b = conn.execute(
+            "INSERT INTO messages (conversation_id, sender_type, sender_id, content) VALUES (?, 'agent', ?, '@carla veja isso')",
+            (conversation["id"], bob["id"]),
+        )
+        b_id = cur_b.lastrowid
+        enqueue_mentions(conn, conversation["id"], b_id, "@carla veja isso", author_agent_id=bob["id"])
+
+        # Alice também menciona Carla no mesmo turno antes de Carla responder
+        cur_a = conn.execute(
+            "INSERT INTO messages (conversation_id, sender_type, sender_id, content) VALUES (?, 'agent', ?, '@carla concorda?')",
+            (conversation["id"], alice["id"]),
+        )
+        a_id = cur_a.lastrowid
+        enqueue_mentions(conn, conversation["id"], a_id, "@carla concorda?", author_agent_id=alice["id"])
+        conn.commit()
+
+        # Carla deve ter apenas 1 job pendente, não 2
+        carla_jobs = conn.execute(
+            "SELECT COUNT(*) AS c FROM queue_jobs WHERE agent_id = ? AND status = 'pending'",
+            (carla["id"],),
+        ).fetchone()["c"]
+        assert carla_jobs == 1
+    finally:
+        conn.close()
+
+
+def test_enqueue_mentions_resets_on_new_user_message(db):
+    """Uma nova mensagem do usuário inicia um novo turno, permitindo que agentes respondam novamente."""
+    client = make_client(db)
+    group, bob, conversation = _setup_group_with_agent(client, agent_name="bob")
+
+    conn = get_connection()
+    try:
+        from app.routers.messages import enqueue_mentions
+
+        # Turno 1
+        cur_u1 = conn.execute(
+            "INSERT INTO messages (conversation_id, sender_type, content) VALUES (?, 'user', 'mensagem 1')",
+            (conversation["id"],),
+        )
+        u1_id = cur_u1.lastrowid
+        # Bob responde 1 vez no turno 1
+        cur_b1 = conn.execute(
+            "INSERT INTO messages (conversation_id, sender_type, sender_id, content) VALUES (?, 'agent', ?, 'resposta 1')",
+            (conversation["id"], bob["id"]),
+        )
+        # Menção subsequente a Bob no turno 1 é bloqueada
+        enqueue_mentions(conn, conversation["id"], cur_b1.lastrowid, "@bob fale mais", author_agent_id=999)
+        conn.commit()
+        assert conn.execute("SELECT COUNT(*) AS c FROM queue_jobs WHERE status = 'pending'").fetchone()["c"] == 0
+
+        # Turno 2: Usuário manda nova mensagem mencionando Bob
+        cur_u2 = conn.execute(
+            "INSERT INTO messages (conversation_id, sender_type, content) VALUES (?, 'user', '@bob nova pergunta')",
+            (conversation["id"],),
+        )
+        u2_id = cur_u2.lastrowid
+        enqueue_mentions(conn, conversation["id"], u2_id, "@bob nova pergunta")
+        conn.commit()
+
+        # Agora Bob DEVE ser enfileirado para o novo turno
+        jobs = conn.execute("SELECT agent_id FROM queue_jobs WHERE status = 'pending'").fetchall()
+        assert [j["agent_id"] for j in jobs] == [bob["id"]]
+    finally:
+        conn.close()
+
+
+def test_enqueue_mentions_allows_multiple_turns_when_limit_is_2(db):
+    client = make_client(db)
+    group, bob, conversation = _setup_group_with_agent(client, agent_name="bob")
+    alice = client.post(
+        "/api/agents",
+        json={"name": "alice", "persona_prompt": "x", "model_name": "m", "vision_capable": False},
+    ).json()
+    client.post(f"/api/groups/{group['id']}/members", json={"agent_id": alice["id"]})
+
+    # Atualiza limite da conversa para 2
+    client.put(
+        f"/api/groups/{group['id']}/conversations/{conversation['id']}",
+        json={"max_turns_per_agent": 2},
+    )
+
+    conn = get_connection()
+    try:
+        from app.routers.messages import enqueue_mentions
+
+        # Turno iniciado pelo usuário
+        cur_u = conn.execute(
+            "INSERT INTO messages (conversation_id, sender_type, content) VALUES (?, 'user', 'início')",
+            (conversation["id"],),
+        )
+        u_id = cur_u.lastrowid
+
+        # 1ª resposta de Bob
+        conn.execute(
+            "INSERT INTO messages (conversation_id, sender_type, sender_id, content) VALUES (?, 'agent', ?, '@alice 1')",
+            (conversation["id"], bob["id"]),
+        )
+        # Alice menciona Bob (Bob vai para sua 2ª vez)
+        cur_a1 = conn.execute(
+            "INSERT INTO messages (conversation_id, sender_type, sender_id, content) VALUES (?, 'agent', ?, '@bob 1')",
+            (conversation["id"], alice["id"]),
+        )
+        enqueue_mentions(conn, conversation["id"], cur_a1.lastrowid, "@bob 1", author_agent_id=alice["id"])
+        conn.commit()
+        # Bob é permitido porque limit = 2 e ele só respondeu 1 vez
+        jobs = conn.execute("SELECT agent_id FROM queue_jobs WHERE status = 'pending'").fetchall()
+        assert [j["agent_id"] for j in jobs] == [bob["id"]]
+
+        # Simula 2ª resposta de Bob
+        conn.execute("UPDATE queue_jobs SET status = 'done'")
+        conn.execute(
+            "INSERT INTO messages (conversation_id, sender_type, sender_id, content) VALUES (?, 'agent', ?, '@alice 2')",
+            (conversation["id"], bob["id"]),
+        )
+        # Alice menciona Bob de novo (tentativa de 3ª vez)
+        cur_a2 = conn.execute(
+            "INSERT INTO messages (conversation_id, sender_type, sender_id, content) VALUES (?, 'agent', ?, '@bob 2')",
+            (conversation["id"], alice["id"]),
+        )
+        enqueue_mentions(conn, conversation["id"], cur_a2.lastrowid, "@bob 2", author_agent_id=alice["id"])
+        conn.commit()
+
+        # Desta vez Bob deve ser bloqueado porque já atingiu o limite de 2
+        jobs = conn.execute("SELECT agent_id FROM queue_jobs WHERE status = 'pending'").fetchall()
+        assert jobs == []
+    finally:
+        conn.close()

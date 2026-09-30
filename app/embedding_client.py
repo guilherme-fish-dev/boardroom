@@ -12,6 +12,7 @@ def get_embeddings(
     model: str,
     http_client: httpx.Client | None = None,
     timeout: float = 60.0,
+    batch_size: int = 32,
 ) -> list[list[float]]:
     """Calls an OpenAI-compatible /v1/embeddings endpoint.
 
@@ -21,6 +22,7 @@ def get_embeddings(
         model: Name of the embedding model.
         http_client: Optional existing httpx.Client instance.
         timeout: Request timeout in seconds.
+        batch_size: Maximum number of texts to embed in a single HTTP request.
 
     Returns:
         A list of float lists representing the embeddings corresponding to each input text.
@@ -34,34 +36,36 @@ def get_embeddings(
         return []
 
     url = f"{base_url.rstrip('/')}/v1/embeddings"
-    payload = {
-        "model": model,
-        "input": input_list,
-    }
-
     client = http_client or httpx.Client(timeout=timeout)
+    all_embeddings: list[list[float]] = []
+
     try:
-        response = client.post(url, json=payload)
-        _raise_for_status_with_detail(response)
-        data = response.json()
+        for i in range(0, len(input_list), batch_size):
+            batch = input_list[i : i + batch_size]
+            payload = {
+                "model": model,
+                "input": batch,
+            }
+            response = client.post(url, json=payload)
+            _raise_for_status_with_detail(response)
+            data = response.json()
+
+            if not isinstance(data, dict) or "data" not in data or not isinstance(data["data"], list):
+                raise ValueError(f"Unexpected response format from embeddings endpoint: {data}")
+
+            # Sort data by index if index is present, to guarantee input ordering within batch
+            items = data["data"]
+            try:
+                sorted_items = sorted(items, key=lambda x: x.get("index", 0))
+            except Exception:
+                sorted_items = items
+
+            for item in sorted_items:
+                if not isinstance(item, dict) or "embedding" not in item:
+                    raise ValueError(f"Missing 'embedding' in embedding response item: {item}")
+                all_embeddings.append(item["embedding"])
     finally:
         if http_client is None:
             client.close()
 
-    if not isinstance(data, dict) or "data" not in data or not isinstance(data["data"], list):
-        raise ValueError(f"Unexpected response format from embeddings endpoint: {data}")
-
-    # Sort data by index if index is present, to guarantee input ordering
-    items = data["data"]
-    try:
-        sorted_items = sorted(items, key=lambda x: x.get("index", 0))
-    except Exception:
-        sorted_items = items
-
-    embeddings: list[list[float]] = []
-    for item in sorted_items:
-        if not isinstance(item, dict) or "embedding" not in item:
-            raise ValueError(f"Missing 'embedding' in embedding response item: {item}")
-        embeddings.append(item["embedding"])
-
-    return embeddings
+    return all_embeddings

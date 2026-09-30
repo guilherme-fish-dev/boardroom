@@ -1064,6 +1064,7 @@ def test_mention_loop_between_two_agents_is_cut_off_by_cooldown(db, monkeypatch)
     alice_id = _create_agent(conn, name="alice")
     group_id = _create_group(conn)
     conversation_id = _create_conversation(conn, group_id)
+    conn.execute("UPDATE conversations SET max_turns_per_agent = NULL WHERE id = ?", (conversation_id,))
     _add_member(conn, group_id, bob_id)
     _add_member(conn, group_id, alice_id)
     conn.execute(
@@ -1109,6 +1110,57 @@ def test_mention_loop_between_two_agents_is_cut_off_by_cooldown(db, monkeypatch)
     # 6 mensagens de agente (3 idas-e-voltas) e nem uma a mais: a 7ª menção mútua foi bloqueada
     # pelo cooldown, então a fila esvazia sozinha em vez de continuar indefinidamente.
     assert len(agent_messages) == 6
+    assert pending == 0
+
+
+def test_mention_loop_between_two_agents_is_cut_off_by_max_turns_per_agent(db, monkeypatch):
+    """Quando max_turns_per_agent = 1 (padrão), dois agentes que se mencionam mutuamente
+    só respondem 1 vez cada (total 2 respostas) no turno, parando o loop infinito."""
+    conn = get_connection()
+    bob_id = _create_agent(conn, name="bob")
+    alice_id = _create_agent(conn, name="alice")
+    group_id = _create_group(conn)
+    conversation_id = _create_conversation(conn, group_id)
+    # Por padrão, max_turns_per_agent já é 1
+    _add_member(conn, group_id, bob_id)
+    _add_member(conn, group_id, alice_id)
+    conn.execute(
+        "INSERT INTO messages (conversation_id, sender_type, content) VALUES (?, 'user', '@bob e ai?')",
+        (conversation_id,),
+    )
+    conn.execute(
+        "INSERT INTO queue_jobs (conversation_id, agent_id, job_type, priority, payload) "
+        "VALUES (?, ?, 'agent_turn', 1, '{}')",
+        (conversation_id, bob_id),
+    )
+    conn.commit()
+    conn.close()
+
+    call_count = {"n": 0}
+
+    def _fake_chat_completion(**kwargs):
+        call_count["n"] += 1
+        return "@alice concordo" if call_count["n"] % 2 == 1 else "@bob concordo"
+
+    monkeypatch.setattr("app.queue_worker.chat_completion", _fake_chat_completion)
+
+    for _ in range(30):
+        if not process_next_job():
+            break
+
+    conn = get_connection()
+    try:
+        agent_messages = conn.execute(
+            "SELECT sender_id FROM messages WHERE sender_type = 'agent' ORDER BY id"
+        ).fetchall()
+        pending = conn.execute(
+            "SELECT COUNT(*) AS c FROM queue_jobs WHERE status = 'pending'"
+        ).fetchone()["c"]
+    finally:
+        conn.close()
+
+    # Cada agente só responde 1 vez neste turno (total 2 mensagens: bob -> alice)
+    assert len(agent_messages) == 2
     assert pending == 0
 
 

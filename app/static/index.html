@@ -95,6 +95,16 @@
               <div class="context-block">
                 <div class="context-block-title">Contexto da conversa</div>
                 <div id="context-conversation-info"></div>
+                <div class="context-field">
+                  <label for="conversation-max-turns" class="context-field-label">Respostas por agente por turno</label>
+                  <select id="conversation-max-turns" class="context-select">
+                    <option value="1">1</option>
+                    <option value="2">2</option>
+                    <option value="3">3</option>
+                    <option value="5">5</option>
+                    <option value="unlimited">unlimited</option>
+                  </select>
+                </div>
               </div>
               <div class="context-block">
                 <div class="context-block-title">Membros</div>
@@ -130,47 +140,89 @@
         </div>
       </div>
       <div id="view-agents" class="view hidden">
-        <h2>Agentes</h2>
-        <ul id="agent-list"></ul>
-        <form id="agent-form">
-          <label>Nome (sem espaços)
-            <input id="agent-name" placeholder="ex.: investidor-conservador" required />
-          </label>
-          <label>Subtítulo (resumo curto, aparece como dica ao passar o mouse)
-            <input id="agent-subtitle" placeholder="ex.: analista cauteloso de risco" maxlength="140" />
-          </label>
-          <label>Persona / system prompt
-            <textarea id="agent-persona" placeholder="Descreva como esse agente deve pensar e responder" required></textarea>
-          </label>
-          <div class="persona-assist">
-            <button type="button" id="generate-persona-btn" class="btn-secondary" disabled>Gerar com IA</button>
-            <span id="generate-persona-error" class="field-error"></span>
-          </div>
-          <label>Modelo (llama-swap)
-            <select id="agent-model" required></select>
-          </label>
-          <label class="checkbox-label"><input id="agent-vision" type="checkbox" /> Capaz de visão</label>
-          <label>Categorias
-            <div id="agent-category-checkboxes"></div>
-          </label>
-          <div class="agent-form-actions">
-            <button type="submit" class="btn-primary" id="agent-submit-btn">Salvar agente</button>
-            <button type="button" id="cancel-edit-agent-btn" class="btn-secondary hidden">Cancelar edição</button>
-            <button type="button" id="delete-agent-btn" class="btn-secondary hidden">Apagar agente</button>
-          </div>
-        </form>
+        <div class="agents-layout">
+          <div class="agents-list-pane">
+            <div class="agents-pane-header">
+              <div class="agents-pane-title-group">
+                <h2>Agentes</h2>
+                <span id="agent-count-badge" class="agent-count-badge">0</span>
+              </div>
+              <button type="button" id="create-agent-btn" class="btn-primary btn-sm">+ Novo agente</button>
+            </div>
 
-        <div id="agent-rag-section" class="agent-rag-panel hidden">
-          <div class="rag-header">
-            <h3>Base de Conhecimento Exclusiva (RAG)</h3>
-            <span class="rag-subtitle">Manuais e referências técnicas anexadas a este agente</span>
+            <div class="agents-filter-bar">
+              <div class="agent-search-wrapper">
+                <span class="search-icon">🔍</span>
+                <input id="agent-search-input" type="search" placeholder="Buscar por nome, modelo, subtítulo..." autocomplete="off" />
+                <button type="button" id="agent-clear-search-btn" class="btn-clear-search hidden" title="Limpar busca">×</button>
+              </div>
+              <div class="agent-filters-row">
+                <select id="agent-filter-category" class="agent-filter-select">
+                  <option value="">Todas as categorias</option>
+                </select>
+                <select id="agent-filter-model" class="agent-filter-select">
+                  <option value="">Todos os modelos</option>
+                </select>
+              </div>
+              <div class="agent-filter-summary">
+                <span id="agent-filter-status" class="agent-filter-status">Carregando agentes...</span>
+                <button type="button" id="agent-reset-filters-btn" class="btn-reset-filters hidden">Limpar filtros</button>
+              </div>
+            </div>
+
+            <ul id="agent-list"></ul>
           </div>
-          <div class="rag-upload-box">
-            <input type="file" id="agent-doc-input" accept=".md,.txt,.pdf" style="display: none;" />
-            <button type="button" id="agent-doc-upload-btn" class="btn-secondary">📁 Enviar Documento (.md, .txt, .pdf)</button>
-            <span id="agent-doc-status" class="rag-status"></span>
+
+          <div class="agents-editor-pane">
+            <div class="agent-editor-header">
+              <div class="agent-editor-title-group">
+                <span id="agent-editor-dot" class="agent-avatar-dot hidden"></span>
+                <h3 id="agent-editor-title">Novo agente</h3>
+              </div>
+              <span id="agent-editor-subtitle" class="agent-editor-subtitle">Preencha os dados abaixo para cadastrar</span>
+            </div>
+
+            <form id="agent-form">
+              <label>Nome (sem espaços)
+                <input id="agent-name" placeholder="ex.: investidor-conservador" required />
+              </label>
+              <label>Subtítulo (resumo curto, aparece como dica ao passar o mouse)
+                <input id="agent-subtitle" placeholder="ex.: analista cauteloso de risco" maxlength="140" />
+              </label>
+              <label>Persona / system prompt
+                <textarea id="agent-persona" placeholder="Descreva como esse agente deve pensar e responder" required></textarea>
+              </label>
+              <div class="persona-assist">
+                <button type="button" id="generate-persona-btn" class="btn-secondary" disabled>Gerar com IA</button>
+                <span id="generate-persona-error" class="field-error"></span>
+              </div>
+              <label>Modelo (llama-swap)
+                <select id="agent-model" required></select>
+              </label>
+              <label class="checkbox-label"><input id="agent-vision" type="checkbox" /> Capaz de visão</label>
+              <label>Categorias
+                <div id="agent-category-checkboxes"></div>
+              </label>
+              <div class="agent-form-actions">
+                <button type="submit" class="btn-primary" id="agent-submit-btn">Salvar agente</button>
+                <button type="button" id="cancel-edit-agent-btn" class="btn-secondary hidden">Cancelar edição</button>
+                <button type="button" id="delete-agent-btn" class="btn-secondary hidden">Apagar agente</button>
+              </div>
+            </form>
+
+            <div id="agent-rag-section" class="agent-rag-panel hidden">
+              <div class="rag-header">
+                <h3>Base de Conhecimento Exclusiva (RAG)</h3>
+                <span class="rag-subtitle">Manuais e referências técnicas anexadas a este agente</span>
+              </div>
+              <div class="rag-upload-box">
+                <input type="file" id="agent-doc-input" accept=".md,.txt,.pdf" style="display: none;" />
+                <button type="button" id="agent-doc-upload-btn" class="btn-secondary">📁 Enviar Documento (.md, .txt, .pdf)</button>
+                <span id="agent-doc-status" class="rag-status"></span>
+              </div>
+              <div id="agent-doc-list" class="agent-doc-list"></div>
+            </div>
           </div>
-          <div id="agent-doc-list" class="agent-doc-list"></div>
         </div>
       </div>
       <div id="view-agent-categories" class="view hidden">
@@ -221,7 +273,7 @@
             <input id="setting-embedding-base-url" placeholder="http://localhost:8080" />
           </label>
           <label>Modelo de Embeddings
-            <input id="setting-embedding-model" placeholder="ex.: nomic-embed-text ou text-embedding-3-small" />
+            <select id="setting-embedding-model"></select>
           </label>
           <button type="submit" class="btn-primary">Salvar</button>
         </form>

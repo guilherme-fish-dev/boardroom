@@ -8,8 +8,18 @@ from app.db import get_connection
 router = APIRouter(prefix="/api/groups/{group_id}/conversations", tags=["conversations"])
 
 
-class ConversationIn(BaseModel):
+class ConversationCreateIn(BaseModel):
     name: str
+    max_turns_per_agent: int | None = 1
+
+
+class ConversationUpdateIn(BaseModel):
+    name: str | None = None
+    max_turns_per_agent: int | None = None
+
+
+# Backward-compatible alias for existing imports if any
+ConversationIn = ConversationCreateIn
 
 
 class ConversationOut(BaseModel):
@@ -17,11 +27,16 @@ class ConversationOut(BaseModel):
     group_id: int
     name: str
     created_at: str
+    max_turns_per_agent: int | None = 1
 
 
 def _row_to_conversation(row: sqlite3.Row) -> ConversationOut:
     return ConversationOut(
-        id=row["id"], group_id=row["group_id"], name=row["name"], created_at=row["created_at"]
+        id=row["id"],
+        group_id=row["group_id"],
+        name=row["name"],
+        created_at=row["created_at"],
+        max_turns_per_agent=row["max_turns_per_agent"] if "max_turns_per_agent" in row.keys() else 1,
     )
 
 
@@ -38,10 +53,12 @@ def list_conversations(group_id: int) -> list[ConversationOut]:
 
 
 @router.post("", response_model=ConversationOut, status_code=201)
-def create_conversation(group_id: int, conversation: ConversationIn) -> ConversationOut:
+def create_conversation(group_id: int, conversation: ConversationCreateIn) -> ConversationOut:
     name = conversation.name.strip()
     if not name:
         raise HTTPException(status_code=400, detail="conversation name is required")
+    if conversation.max_turns_per_agent is not None and conversation.max_turns_per_agent < 1:
+        raise HTTPException(status_code=400, detail="max_turns_per_agent must be at least 1 or null")
 
     conn = get_connection()
     try:
@@ -50,7 +67,8 @@ def create_conversation(group_id: int, conversation: ConversationIn) -> Conversa
             raise HTTPException(status_code=404, detail="group not found")
 
         cur = conn.execute(
-            "INSERT INTO conversations (group_id, name) VALUES (?, ?)", (group_id, name)
+            "INSERT INTO conversations (group_id, name, max_turns_per_agent) VALUES (?, ?, ?)",
+            (group_id, name, conversation.max_turns_per_agent),
         )
         conn.commit()
         row = conn.execute("SELECT * FROM conversations WHERE id = ?", (cur.lastrowid,)).fetchone()
@@ -60,16 +78,31 @@ def create_conversation(group_id: int, conversation: ConversationIn) -> Conversa
 
 
 @router.put("/{conversation_id}", response_model=ConversationOut)
-def update_conversation(group_id: int, conversation_id: int, conversation: ConversationIn) -> ConversationOut:
-    name = conversation.name.strip()
-    if not name:
-        raise HTTPException(status_code=400, detail="conversation name is required")
-
+def update_conversation(
+    group_id: int, conversation_id: int, conversation: ConversationUpdateIn
+) -> ConversationOut:
     conn = get_connection()
     try:
+        fields = []
+        params = []
+        if "name" in conversation.model_fields_set:
+            if conversation.name is None or not conversation.name.strip():
+                raise HTTPException(status_code=400, detail="conversation name is required")
+            fields.append("name = ?")
+            params.append(conversation.name.strip())
+        if "max_turns_per_agent" in conversation.model_fields_set:
+            if conversation.max_turns_per_agent is not None and conversation.max_turns_per_agent < 1:
+                raise HTTPException(status_code=400, detail="max_turns_per_agent must be at least 1 or null")
+            fields.append("max_turns_per_agent = ?")
+            params.append(conversation.max_turns_per_agent)
+
+        if not fields:
+            raise HTTPException(status_code=400, detail="no fields to update")
+
+        params.extend([conversation_id, group_id])
         cur = conn.execute(
-            "UPDATE conversations SET name = ? WHERE id = ? AND group_id = ?",
-            (name, conversation_id, group_id),
+            f"UPDATE conversations SET {', '.join(fields)} WHERE id = ? AND group_id = ?",
+            params,
         )
         if cur.rowcount == 0:
             raise HTTPException(status_code=404, detail="conversation not found")

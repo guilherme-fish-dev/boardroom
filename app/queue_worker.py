@@ -369,6 +369,28 @@ def _process_agent_turn(conn: sqlite3.Connection, job: sqlite3.Row) -> None:
         conn.execute("UPDATE queue_jobs SET status = 'done' WHERE id = ?", (job["id"],))
         return
 
+    conv_row = conn.execute(
+        "SELECT max_turns_per_agent FROM conversations WHERE id = ?", (job["conversation_id"],)
+    ).fetchone()
+    if conv_row and conv_row["max_turns_per_agent"] is not None:
+        last_user_row = conn.execute(
+            "SELECT MAX(id) AS last_id FROM messages WHERE conversation_id = ? AND sender_type = 'user'",
+            (job["conversation_id"],),
+        ).fetchone()
+        last_user_id = (
+            last_user_row["last_id"]
+            if last_user_row and last_user_row["last_id"] is not None
+            else 0
+        )
+        msg_count = conn.execute(
+            "SELECT COUNT(*) AS c FROM messages "
+            "WHERE conversation_id = ? AND sender_type = 'agent' AND sender_id = ? AND id > ?",
+            (job["conversation_id"], job["agent_id"], last_user_id),
+        ).fetchone()["c"]
+        if msg_count >= conv_row["max_turns_per_agent"]:
+            conn.execute("UPDATE queue_jobs SET status = 'done' WHERE id = ?", (job["id"],))
+            return
+
     agent = conn.execute("SELECT * FROM agents WHERE id = ?", (job["agent_id"],)).fetchone()
     base_url = _get_setting(conn, "llama_swap_base_url")
 

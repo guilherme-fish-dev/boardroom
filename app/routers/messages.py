@@ -81,6 +81,40 @@ def _pair_exchange_count(
     return count
 
 
+def _agent_turn_count_in_current_turn(
+    conn: sqlite3.Connection, conversation_id: int, agent_id: int
+) -> int:
+    """Count how many times an agent has responded or is scheduled to respond in the current
+    turn. A turn begins with the most recent user message (or the start of the conversation if
+    no user message exists yet). Responses already posted (messages rows with sender_type='agent'
+    and sender_id=agent_id since the last user message) plus jobs currently pending or processing
+    for this agent count toward the limit."""
+    last_user_row = conn.execute(
+        "SELECT MAX(id) AS last_id FROM messages WHERE conversation_id = ? AND sender_type = 'user'",
+        (conversation_id,),
+    ).fetchone()
+    last_user_id = (
+        last_user_row["last_id"]
+        if last_user_row and last_user_row["last_id"] is not None
+        else 0
+    )
+
+    msg_count = conn.execute(
+        "SELECT COUNT(*) AS c FROM messages "
+        "WHERE conversation_id = ? AND sender_type = 'agent' AND sender_id = ? AND id > ?",
+        (conversation_id, agent_id, last_user_id),
+    ).fetchone()["c"]
+
+    job_count = conn.execute(
+        "SELECT COUNT(*) AS c FROM queue_jobs "
+        "WHERE conversation_id = ? AND agent_id = ? AND status IN ('pending', 'processing') "
+        "AND job_type = 'agent_turn'",
+        (conversation_id, agent_id),
+    ).fetchone()["c"]
+
+    return msg_count + job_count
+
+
 def enqueue_mentions(
     conn: sqlite3.Connection,
     conversation_id: int,
@@ -102,7 +136,7 @@ def enqueue_mentions(
     completely outside the reach of the cancellation that already happened. That new job's own
     reply can then @mention back, forming a chain the stop button can never actually stop."""
     conversation = conn.execute(
-        "SELECT group_id, stopped_at FROM conversations WHERE id = ?", (conversation_id,)
+        "SELECT group_id, stopped_at, max_turns_per_agent FROM conversations WHERE id = ?", (conversation_id,)
     ).fetchone()
     if conversation is None:
         # Defensive only: callers (post_message, post_image_message, queue_worker) always
@@ -110,6 +144,7 @@ def enqueue_mentions(
         return
     if conversation["stopped_at"] is not None:
         return
+    max_turns = conversation["max_turns_per_agent"]
 
     # SQLite's own lower() is ASCII-only (it doesn't lowercase e.g. "Í" to "í"), so it can't
     # be used to build these lookup keys — it would leave a name like "Ícaro Rangel" as
@@ -173,6 +208,10 @@ def enqueue_mentions(
             conn, conversation_id, author_agent_id, agent_id
         ) >= MAX_CONSECUTIVE_MENTION_EXCHANGES * 2:
             continue
+        if max_turns is not None:
+            turn_count = _agent_turn_count_in_current_turn(conn, conversation_id, agent_id)
+            if turn_count >= max_turns:
+                continue
         conn.execute(
             "INSERT INTO queue_jobs (conversation_id, agent_id, job_type, priority, payload) "
             "VALUES (?, ?, 'agent_turn', 1, ?)",
