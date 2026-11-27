@@ -21,7 +21,7 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 SPEC_PATH = REPO_ROOT / "docs" / "time-producao-clipe-infantil.md"
 DB_PATH = Path(os.environ.get("BOARDROOM_DB_PATH", REPO_ROOT / "data" / "boardroom.db"))
 
-DEFAULT_MODEL = "gemma4-12b-uncensored-hauhau"
+DEFAULT_MODEL = "qwen3.8-flash-next-gyro-gyro-s"
 CATEGORY_NAME = "Produção Musical Infantil"
 GROUP_NAME = "Clipe Infantil"
 GROUP_ICON = "🎬"

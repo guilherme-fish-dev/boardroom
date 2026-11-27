@@ -2,7 +2,7 @@
 """
 Seed script: Cadastra o time de negociação imobiliária (Imóveis) no Boardroom.
 Lê docs/time-imoveis-negociacao.md, extrai o Prompt Base e cada agente,
-cria os 3 agentes faltantes, atualiza o modelo de todos os 13 agentes para qwen3.8-27b-ud,
+cria os 3 agentes faltantes, atualiza o modelo de todos os 13 agentes para qwen3.8-flash-next-gyro-gyro-s,
 cria a categoria 'Imóveis' e associa todos os 13 agentes a ela (além de criar o grupo 'Imóveis').
 """
 
@@ -22,7 +22,7 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 SPEC_PATH = REPO_ROOT / "docs" / "time-imoveis-negociacao.md"
 DB_PATH = Path(os.environ.get("BOARDROOM_DB_PATH", REPO_ROOT / "data" / "boardroom.db"))
 
-TARGET_MODEL = "qwen3.8-27b-ud"
+TARGET_MODEL = "qwen3.8-flash-next-gyro-gyro-s"
 CATEGORY_NAME = "Imóveis"
 GROUP_NAME = "Imóveis"
 GROUP_ICON = "🏠"

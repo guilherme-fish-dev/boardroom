@@ -21,6 +21,27 @@ if exist "boardroom.pid" (
     )
 )
 
+:: --- LLM: Gyro-S via Strata na porta 8080 (chat, assistente e visao) ---
+curl.exe -sf -m 3 -o nul http://127.0.0.1:8080/running
+if not errorlevel 1 (
+    echo [Boardroom] Ha um llama-swap ocupando a porta 8080. Feche-o antes: o Gyro usa essa porta.
+    exit /b 1
+)
+curl.exe -sf -m 3 -o nul http://127.0.0.1:8080/health
+if errorlevel 1 (
+    echo [Boardroom] Subindo o Gyro-S ^(Strata^) na porta 8080...
+    call F:\LLMs\run_llama.bat gyro
+) else (
+    echo [Boardroom] Gyro-S ja esta no ar na porta 8080.
+)
+
+:: --- Embeddings: llama-swap na porta 8090 (so o nomic-embed e chamado) ---
+curl.exe -sf -m 3 -o nul http://127.0.0.1:8090/running
+if errorlevel 1 (
+    echo [Boardroom] Subindo o llama-swap de embeddings na porta 8090...
+    start "llama-swap-embeddings" /min /d "C:\Users\guilh\llama-swap" llama-swap.exe --config config.yaml --listen 127.0.0.1:8090
+)
+
 powershell -NoProfile -Command ^
     "$p = Start-Process -FilePath '.venv\Scripts\python.exe' -ArgumentList '-m','uvicorn','app.main:app','--host','0.0.0.0','--port','8000' -WindowStyle Hidden -RedirectStandardOutput 'boardroom.log' -RedirectStandardError 'boardroom.err.log' -PassThru; Set-Content -Path 'boardroom.pid' -Value $p.Id -NoNewline"
 
